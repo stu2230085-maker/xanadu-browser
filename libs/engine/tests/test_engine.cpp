@@ -236,5 +236,44 @@ TEST_CASE("Workspace supports rectangular image transclusion, ImageSizeProvider,
     std::filesystem::remove(db_path);
 }
 
+TEST_CASE("Workspace captures snapshots and opens side-by-side DiffView across Panes 0 and 1") {
+    net::CurlGlobalGuard curl_guard;
+    const auto db_path = std::filesystem::temp_directory_path() / "xanadu_test_engine_diff.sqlite3";
+    std::filesystem::remove(db_path);
+
+    engine::Workspace ws(db_path, 1);
+    ws.init_default_workspace();
+    REQUIRE(ws.snapshot_store() != nullptr);
+
+    privacy::DocumentPrivacyContext ctx;
+    ctx.canonical_uri = "https://versioned.example/article";
+    ctx.host = "versioned.example";
+
+    auto d1 = core::XanaduDocument::create_immutable_snapshot(
+        ctx.canonical_uri, "Article v1", core::DocumentOriginKind::WebHtml,
+        "Header line\nMoved section\nOriginal sentence here.\n", ws.buffer_store()).value();
+    auto d2 = core::XanaduDocument::create_immutable_snapshot(
+        ctx.canonical_uri, "Article v2", core::DocumentOriginKind::WebHtml,
+        "Header line\nOriginal sentence revised here.\nMoved section\n", ws.buffer_store()).value();
+
+    const auto c1 = ws.snapshot_store()->capture_snapshot(*d1, ctx, 1000);
+    const auto c2 = ws.snapshot_store()->capture_snapshot(*d2, ctx, 2000);
+    REQUIRE(c1.is_ok());
+    REQUIRE(c2.is_ok());
+
+    const auto snaps = ws.list_snapshots_for_uri(ctx.canonical_uri);
+    REQUIRE(snaps.size() == 2);
+
+    REQUIRE(ws.open_diff_view(c1.value().snapshot_id, c2.value().snapshot_id));
+    REQUIRE(ws.active_diff().has_value());
+    CHECK(ws.active_diff()->moved_count == 1);
+    CHECK(ws.active_diff()->modified_count == 1);
+    CHECK(ws.panes()[0].active_tab()->document->id() == ws.active_diff()->old_doc_id);
+    CHECK(ws.panes()[1].active_tab()->document->id() == ws.active_diff()->new_doc_id);
+
+    std::filesystem::remove(db_path);
+}
+
+
 
 

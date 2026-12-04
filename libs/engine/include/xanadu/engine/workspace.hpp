@@ -10,6 +10,8 @@
 #include <xanadu/net/async_fetch_pool.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
 #include <xanadu/search/search_index.hpp>
+#include <xanadu/versioning/diff_engine.hpp>
+#include <xanadu/versioning/snapshot_store.hpp>
 
 #include <atomic>
 #include <condition_variable>
@@ -108,6 +110,18 @@ public:
     void approve_tofu_and_reload(std::size_t pane_idx, std::size_t tab_idx);
     void submit_gemini_input(std::size_t pane_idx, std::size_t tab_idx, std::string_view input);
 
+    // Time-Travel Snapshots & Side-by-Side DiffView
+    [[nodiscard]] versioning::SnapshotStore* snapshot_store() noexcept { return snapshot_store_.get(); }
+    [[nodiscard]] const versioning::SnapshotStore* snapshot_store() const noexcept { return snapshot_store_.get(); }
+    [[nodiscard]] std::vector<versioning::SnapshotMeta> list_snapshots_for_uri(
+        std::string_view canonical_uri, std::size_t limit = 32) const;
+    bool open_diff_view(std::int64_t old_snapshot_id, std::int64_t new_snapshot_id);
+    bool open_latest_diff_for_active_tab();
+    [[nodiscard]] const std::optional<versioning::DocumentDiffResult>& active_diff() const noexcept {
+        return active_diff_;
+    }
+    void clear_active_diff() noexcept { active_diff_.reset(); }
+
     // Tor / Privacy controls
     [[nodiscard]] const std::shared_ptr<privacy::PrivacyManager>& privacy_manager() const noexcept {
         return privacy_manager_;
@@ -134,6 +148,7 @@ private:
     };
 
     void index_document_if_allowed(const TabState& tab);
+    void capture_snapshot_if_allowed(const TabState& tab);
     void image_worker_loop();
 
     std::filesystem::path db_path_;
@@ -144,7 +159,9 @@ private:
     std::unique_ptr<core::LinkStore> link_store_;
     std::unique_ptr<SessionStore> session_store_;
     std::unique_ptr<search::SearchIndex> search_index_;
+    std::unique_ptr<versioning::SnapshotStore> snapshot_store_;
     std::unique_ptr<net::AsyncFetchPool> fetch_pool_;
+    std::optional<versioning::DocumentDiffResult> active_diff_;
 
     std::atomic<std::uint64_t> image_cache_epoch_{0};
     std::mutex image_queue_mutex_;
