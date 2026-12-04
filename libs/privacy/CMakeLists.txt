@@ -9,6 +9,7 @@ xanadu_add_library(
     SOURCES
         src/tor_policy.cpp
         src/stream_isolation.cpp
+        src/tracker_blocker.cpp
     PUBLIC_DEPS
         Xanadu::foundation
     PRIVATE_DEPS

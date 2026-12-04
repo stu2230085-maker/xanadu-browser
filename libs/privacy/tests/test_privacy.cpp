@@ -3,6 +3,7 @@
 
 #include <xanadu/privacy/stream_isolation.hpp>
 #include <xanadu/privacy/tor_policy.hpp>
+#include <xanadu/privacy/tracker_blocker.hpp>
 
 using namespace xanadu::privacy;
 
@@ -86,4 +87,30 @@ TEST_CASE("StreamIsolationManager isolates credentials per tab/origin and rotate
     const auto tab1_a_rotated = mgr.credentials_for({1, "example.com"});
     CHECK(tab1_a_rotated.password != tab1_a.password);
     CHECK(tab1_a_rotated.epoch == new_epoch);
+}
+
+TEST_CASE("TrackerBlocker matches exact and subdomain suffixes without false positives") {
+    TrackerBlocker blocker;
+    blocker.load_builtin_defaults();
+    blocker.load_rules_text(R"(
+        # Custom rules (hosts, Adblock, plain)
+        127.0.0.1 telemetry.vendor.test
+        ||ads.example.org^
+        pixel.metrics.example
+    )");
+
+    CHECK(blocker.rule_count() >= 20);
+    CHECK(blocker.is_blocked("doubleclick.net"));
+    CHECK(blocker.is_blocked("ad.sub.doubleclick.net"));
+    CHECK(blocker.is_blocked("SUB.ADS.EXAMPLE.ORG."));
+    CHECK(blocker.is_blocked("telemetry.vendor.test"));
+    CHECK(blocker.is_blocked("v2.pixel.metrics.example"));
+
+    // Must NOT false-positive on suffix-only string overlap without dot boundary
+    CHECK_FALSE(blocker.is_blocked("notdoubleclick.net"));
+    CHECK_FALSE(blocker.is_blocked("example.org"));
+    CHECK_FALSE(blocker.is_blocked("en.wikipedia.org"));
+
+    blocker.set_enabled(false);
+    CHECK_FALSE(blocker.is_blocked("doubleclick.net"));
 }
