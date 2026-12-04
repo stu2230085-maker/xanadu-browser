@@ -159,6 +159,36 @@ void InspectorPanel::render(
         }
     }
 
+    if (active_tab != nullptr && active_tab->document &&
+        ImGui::CollapsingHeader("Time-Travel Snapshots", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto snaps = workspace.list_snapshots_for_uri(active_tab->document->canonical_uri(), 16);
+        if (workspace.active_diff().has_value()) {
+            const auto& d = *workspace.active_diff();
+            ImGui::TextColored(ImVec4(0.94f, 0.71f, 0.16f, 1.0f),
+                "Active Diff: moved=%zu mod=%zu ins=%zu del=%zu",
+                d.moved_count, d.modified_count, d.inserted_count, d.deleted_count);
+            if (ImGui::SmallButton("Clear Diff Ribbons")) {
+                workspace.clear_active_diff();
+            }
+        }
+        if (snaps.empty()) {
+            ImGui::TextDisabled("No snapshots stored for this URI (Tor/ephemeral excluded).");
+        } else {
+            for (std::size_t i = 0; i < snaps.size(); ++i) {
+                const auto& s = snaps[i];
+                ImGui::PushID(static_cast<int>(s.snapshot_id));
+                ImGui::Text("#%lld  (%zu B)", static_cast<long long>(s.snapshot_id), s.byte_length);
+                if (i + 1 < snaps.size()) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Diff vs Prev")) {
+                        (void)workspace.open_diff_view(snaps[i + 1].snapshot_id, s.snapshot_id);
+                    }
+                }
+                ImGui::PopID();
+            }
+        }
+    }
+
     if (active_tab != nullptr && !active_tab->js_logs.empty() &&
         ImGui::CollapsingHeader("JS Console / Logs")) {
         for (const auto& line : active_tab->js_logs) {
