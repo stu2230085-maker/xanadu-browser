@@ -1,4 +1,5 @@
 #include <xanadu/core/link_store.hpp>
+#include <xanadu/core/schema_migrator.hpp>
 
 #include <sqlite3.h>
 
@@ -46,64 +47,6 @@ LinkRecord row_to_link_record(sqlite3_stmt* stmt) {
     return rec;
 }
 
-constexpr const char* kSchemaSql = R"SQL(
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE IF NOT EXISTS links (
-    link_id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    source_doc_id      TEXT    NOT NULL,
-    source_offset      INTEGER NOT NULL,
-    source_length      INTEGER NOT NULL,
-    target_doc_id      TEXT    NOT NULL,
-    target_offset      INTEGER NOT NULL,
-    target_length      INTEGER NOT NULL,
-    link_type          INTEGER NOT NULL,
-    created_at_unix_ms INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_links_source ON links(source_doc_id, source_offset);
-CREATE INDEX IF NOT EXISTS idx_links_target ON links(target_doc_id, target_offset);
-
-CREATE TABLE IF NOT EXISTS origin_buffers (
-    doc_id       TEXT PRIMARY KEY,
-    utf8_content BLOB NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS local_documents (
-    canonical_uri  TEXT PRIMARY KEY,
-    title          TEXT NOT NULL,
-    append_buffer  BLOB NOT NULL,
-    updated_at_ms  INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS local_pieces (
-    canonical_uri  TEXT    NOT NULL REFERENCES local_documents(canonical_uri) ON DELETE CASCADE,
-    seq            INTEGER NOT NULL,
-    source_kind    INTEGER NOT NULL,
-    origin_doc_id  TEXT    NOT NULL,
-    byte_offset    INTEGER NOT NULL,
-    byte_length    INTEGER NOT NULL,
-    PRIMARY KEY (canonical_uri, seq)
-);
-
-CREATE TABLE IF NOT EXISTS local_annotations (
-    canonical_uri  TEXT    NOT NULL REFERENCES local_documents(canonical_uri) ON DELETE CASCADE,
-    seq            INTEGER NOT NULL,
-    start_byte     INTEGER NOT NULL,
-    end_byte       INTEGER NOT NULL,
-    kind           INTEGER NOT NULL,
-    layer          INTEGER NOT NULL,
-    level_or_depth INTEGER NOT NULL,
-    tag_name       TEXT    NOT NULL,
-    dom_id         TEXT    NOT NULL,
-    href           TEXT    NOT NULL,
-    marker_or_note TEXT    NOT NULL,
-    PRIMARY KEY (canonical_uri, seq)
-);
-)SQL";
-
 } // namespace
 
 struct LinkStore::Impl {
@@ -141,7 +84,7 @@ Result<LinkStore, CoreError> LinkStore::open(const std::filesystem::path& db_pat
     if (rc != SQLITE_OK || impl->db == nullptr) {
         return make_err(CoreError::DatabaseError);
     }
-    if (!impl->exec_sql(kSchemaSql)) {
+    if (auto mig = SchemaMigrator::migrate(impl->db); mig.is_err()) {
         return make_err(CoreError::DatabaseError);
     }
     return LinkStore(std::move(impl));

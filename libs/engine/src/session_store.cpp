@@ -1,4 +1,5 @@
 #include <xanadu/engine/session_store.hpp>
+#include <xanadu/core/schema_migrator.hpp>
 
 #include <sqlite3.h>
 
@@ -12,25 +13,6 @@ struct StmtGuard {
         if (stmt != nullptr) sqlite3_finalize(stmt);
     }
 };
-
-constexpr const char* kSessionSchemaSql = R"SQL(
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-
-CREATE TABLE IF NOT EXISTS session_meta (
-    id                INTEGER PRIMARY KEY CHECK (id = 1),
-    pane_count        INTEGER NOT NULL,
-    active_pane_index INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS session_tabs (
-    seq               INTEGER PRIMARY KEY AUTOINCREMENT,
-    pane_index        INTEGER NOT NULL,
-    tab_index         INTEGER NOT NULL,
-    canonical_uri     TEXT    NOT NULL,
-    is_active_in_pane INTEGER NOT NULL
-);
-)SQL";
 
 } // namespace
 
@@ -62,7 +44,7 @@ Result<SessionStore, core::CoreError> SessionStore::open(const std::filesystem::
         &impl->db,
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
         nullptr);
-    if (rc != SQLITE_OK || impl->db == nullptr || !impl->exec_sql(kSessionSchemaSql)) {
+    if (rc != SQLITE_OK || impl->db == nullptr || core::SchemaMigrator::migrate(impl->db).is_err()) {
         return make_err(core::CoreError::DatabaseError);
     }
     return SessionStore(std::move(impl));

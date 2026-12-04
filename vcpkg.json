@@ -11,7 +11,12 @@
       ]
     },
     "lexbor",
-    "sqlite3",
+    {
+      "name": "sqlite3",
+      "features": [
+        "fts5"
+      ]
+    },
     "sdl3"
   ]
 }
