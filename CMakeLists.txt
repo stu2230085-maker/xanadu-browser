@@ -65,43 +65,8 @@ endif()
 add_subdirectory(libs/core)
 add_subdirectory(libs/net)
 add_subdirectory(libs/protocols)
-
-# ---------------------------------------------------------------------------
-# Layer 4: src/js/ (Sandboxed QuickJS-ng v0.18.0+ - zero OS libc / zero UI)
-# ---------------------------------------------------------------------------
-set(QJS_BUILD_LIBC OFF CACHE BOOL "" FORCE)
-set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(QJS_BUILD_WERROR OFF CACHE BOOL "" FORCE)
-set(_XANADU_SAVED_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
-set(BUILD_SHARED_LIBS OFF)
-FetchContent_Declare(
-    quickjs_ng
-    GIT_REPOSITORY https://github.com/quickjs-ng/quickjs.git
-    GIT_TAG        v0.18.0
-    GIT_SHALLOW    TRUE
-    EXCLUDE_FROM_ALL
-)
-FetchContent_MakeAvailable(quickjs_ng)
-set(BUILD_SHARED_LIBS ${_XANADU_SAVED_BUILD_SHARED_LIBS})
-
-add_library(xanadu_js STATIC
-    src/js/js_runtime.cpp
-    src/js/dom_proxy.cpp
-    src/js/xanadu_api.cpp
-)
-target_include_directories(xanadu_js PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(xanadu_js
-    PUBLIC
-        xanadu_core
-        xanadu_compiler_flags
-    PRIVATE
-        qjs
-)
-
 add_subdirectory(libs/layout)
+add_subdirectory(libs/js)
 
 # ---------------------------------------------------------------------------
 # Layer 6: src/ui/ (SDL3 + Dear ImGui v1.93.1-docking Desktop Browser Shell)
@@ -156,12 +121,15 @@ if(XANADU_BUILD_UI)
         src/ui/command_palette.cpp
         src/ui/app.cpp
     )
+    target_include_directories(xanadu-browser PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
     target_link_libraries(xanadu-browser PRIVATE
-        xanadu_net
-        xanadu_core
+        Xanadu::net
+        Xanadu::core
         Xanadu::protocols
-        xanadu_js
-        xanadu_layout
+        Xanadu::js
+        Xanadu::layout
         xanadu_imgui
         SDL3::SDL3
         xanadu_compiler_flags
@@ -175,8 +143,11 @@ endif()
 add_executable(xanadu-fetch
     src/cli_fetch_main.cpp
 )
+target_include_directories(xanadu-fetch PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
 target_link_libraries(xanadu-fetch PRIVATE
-    xanadu_net
+    Xanadu::net
     xanadu_compiler_flags
 )
 
@@ -184,23 +155,6 @@ target_link_libraries(xanadu-fetch PRIVATE
 # Legacy Unit Tests (migrated per module into libs/*/tests/)
 # ---------------------------------------------------------------------------
 if(XANADU_BUILD_TESTS)
-    add_executable(test_js
-        tests/test_js.cpp
-    )
-    target_link_libraries(test_js PRIVATE
-        xanadu_js
-        Xanadu::protocols
-        doctest::doctest
-        xanadu_compiler_flags
-    )
-    target_compile_definitions(test_js PRIVATE
-        XANADU_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-    )
-    if(MSVC)
-        target_link_options(test_js PRIVATE /STACK:8388608)
-    endif()
-    add_test(NAME test_js COMMAND test_js)
-
     add_executable(test_e2e_workflow
         tests/test_e2e_workflow.cpp
     )

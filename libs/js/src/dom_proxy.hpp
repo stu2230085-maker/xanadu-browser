@@ -1,8 +1,8 @@
 #pragma once
 
-#include "core/annotation.hpp"
-#include "core/document.hpp"
-#include "core/link_store.hpp"
+#include <xanadu/core/annotation.hpp>
+#include <xanadu/core/document.hpp>
+#include <xanadu/core/link_store.hpp>
 
 #include <quickjs.h>
 

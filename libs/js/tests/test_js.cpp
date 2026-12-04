@@ -1,12 +1,12 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include "core/buffer_store.hpp"
-#include "core/document.hpp"
-#include "core/link_store.hpp"
-#include "ingest/html_ingest.hpp"
-#include "js/js_runtime.hpp"
-#include "net/uri.hpp"
+#include <xanadu/core/buffer_store.hpp>
+#include <xanadu/core/document.hpp>
+#include <xanadu/core/link_store.hpp>
+#include <xanadu/protocols/html_ingest.hpp>
+#include <xanadu/js/js_runtime.hpp>
+#include <xanadu/net/uri.hpp>
 
 #include <chrono>
 #include <filesystem>

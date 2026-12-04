@@ -1,7 +1,7 @@
-#include "js/js_runtime.hpp"
+#include <xanadu/js/js_runtime.hpp>
 
-#include "js/dom_proxy.hpp"
-#include "js/xanadu_api.hpp"
+#include "dom_proxy.hpp"
+#include "xanadu_api.hpp"
 
 #include <quickjs.h>
 

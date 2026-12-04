@@ -1,4 +1,4 @@
-#include "js/dom_proxy.hpp"
+#include "dom_proxy.hpp"
 
 #include <cstring>
 

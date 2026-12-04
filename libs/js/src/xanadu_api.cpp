@@ -1,7 +1,7 @@
-#include "js/xanadu_api.hpp"
+#include "xanadu_api.hpp"
 
-#include "core/annotation.hpp"
-#include "core/span.hpp"
+#include <xanadu/core/annotation.hpp>
+#include <xanadu/core/span.hpp>
 
 namespace xanadu::js::detail {
 
