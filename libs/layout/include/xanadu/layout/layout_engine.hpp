@@ -7,11 +7,21 @@
 #include <xanadu/layout/text_measurer.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xanadu::layout {
+
+struct ImageDimensionsHint {
+    int width{0};
+    int height{0};
+};
+
+// Callback decoupling headless layout from libs/media so libs/layout stays at DAG Rank 40 without media dep.
+using ImageSizeProvider = std::function<std::optional<ImageDimensionsHint>(std::string_view image_uri)>;
 
 struct TextRunItem {
     Rect doc_rect;
@@ -32,6 +42,16 @@ struct DecorationItem {
     std::uint32_t border_rgba{0};
     float border_thickness{0.0f};
     bool left_accent_bar{false};
+};
+
+struct ImageDrawItem {
+    Rect doc_rect;
+    core::LogicalRange logical_range;
+    std::string image_uri;
+    std::string alt_text;
+    core::NormalizedRect uv_crop{0.0f, 0.0f, 1.0f, 1.0f};
+    std::optional<core::ImageSpanRef> transclusion_source;
+    core::AnnotationId annotation_id;
 };
 
 class SpanRectMap {
@@ -76,6 +96,7 @@ struct LayoutOutput {
     float total_height{0.0f};
     std::vector<DecorationItem> decorations;
     std::vector<TextRunItem> text_runs;
+    std::vector<ImageDrawItem> images;
     SpanRectMap span_rects;
 };
 
@@ -83,8 +104,10 @@ struct LayoutConfig {
     float viewport_width{640.0f};
     float page_padding{16.0f};
     float paragraph_gap{8.0f};
+    float max_image_height{420.0f};
     std::uint8_t visible_layer_mask{0x07}; // Bitmask of AnnotationLayer
     bool reader_hide_chrome{false};
+    ImageSizeProvider image_size_provider;
 };
 
 class LayoutEngine {

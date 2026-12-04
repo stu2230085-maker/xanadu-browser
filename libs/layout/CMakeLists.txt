@@ -4,6 +4,7 @@ xanadu_add_library(
     SOURCES
         src/line_breaker.cpp
         src/table_layout.cpp
+        src/math_layout.cpp
         src/layout_engine.cpp
         src/bridge_geometry.cpp
     PUBLIC_DEPS

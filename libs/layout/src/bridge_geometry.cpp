@@ -138,4 +138,19 @@ std::vector<RibbonQuad> tessellate_bridge_ribbon(const BridgeRibbonVisual& ribbo
     return quads;
 }
 
+Rect project_image_crop_rect(
+    const Rect& image_doc_rect,
+    const core::NormalizedRect& crop) noexcept {
+    const float cx = std::clamp(crop.x, 0.0f, 1.0f);
+    const float cy = std::clamp(crop.y, 0.0f, 1.0f);
+    const float cw = std::clamp(crop.w, 0.0f, 1.0f - cx);
+    const float ch = std::clamp(crop.h, 0.0f, 1.0f - cy);
+    return Rect{
+        image_doc_rect.x + cx * image_doc_rect.w,
+        image_doc_rect.y + cy * image_doc_rect.h,
+        std::max(2.0f, cw * image_doc_rect.w),
+        std::max(2.0f, ch * image_doc_rect.h)
+    };
+}
+
 } // namespace xanadu::layout

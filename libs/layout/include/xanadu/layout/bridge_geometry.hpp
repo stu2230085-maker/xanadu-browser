@@ -75,4 +75,9 @@ struct RibbonQuad {
     const BridgeRibbonVisual& ribbon,
     int segments = 24);
 
+// Projects a normalized [0,1] rectangular crop region onto a laid-out image document rectangle.
+[[nodiscard]] Rect project_image_crop_rect(
+    const Rect& image_doc_rect,
+    const core::NormalizedRect& crop) noexcept;
+
 } // namespace xanadu::layout
