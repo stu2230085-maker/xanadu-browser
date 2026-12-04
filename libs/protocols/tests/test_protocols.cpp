@@ -173,3 +173,74 @@ TEST_CASE("Malformed HTML and extreme nesting do not crash or overflow stack") {
         CHECK(out_res.value().document->text_all().find("Deep Leaf") != std::string::npos);
     }
 }
+
+TEST_CASE("Gemtext (text/gemini) converts headings, links, lists, quotes, and pre blocks") {
+    auto store = std::make_shared<core::BufferStore>();
+    net::FetchResponse resp;
+    resp.final_uri = net::parse_uri("gemini://capsule.example/index.gmi").value();
+    resp.mime_type = "text/gemini";
+    resp.raw_bytes = read_fixture_bytes("sample.gmi");
+
+    auto out_res = ingest::ingest_response(resp, store);
+    REQUIRE(out_res.is_ok());
+    const auto& out = out_res.value();
+    const auto& doc = *out.document;
+
+    CHECK(doc.origin_kind() == core::DocumentOriginKind::GeminiText);
+    CHECK(doc.title() == "Xanadu Gemini Capsule");
+    REQUIRE(out.outbound_links.size() == 2);
+    CHECK(out.outbound_links[0].target_canonical_uri == "gemini://capsule.example/docs/spec.gmi");
+    CHECK(out.outbound_links[1].target_canonical_uri == "https://example.org/xanadu");
+
+    int headings = 0, lists = 0, quotes = 0, pres = 0;
+    for (const auto* ann : doc.annotations().all_live()) {
+        if (ann->kind == core::AnnotationKind::Heading) ++headings;
+        if (ann->kind == core::AnnotationKind::ListItem) ++lists;
+        if (ann->kind == core::AnnotationKind::Blockquote) ++quotes;
+        if (ann->kind == core::AnnotationKind::Preformatted) ++pres;
+    }
+    CHECK(headings == 2);
+    CHECK(lists == 2);
+    CHECK(quotes == 1);
+    CHECK(pres == 1);
+}
+
+TEST_CASE("RSS 2.0 and Atom 1.0 XML feeds convert into navigable XanaduDocuments") {
+    auto store = std::make_shared<core::BufferStore>();
+
+    SUBCASE("RSS 2.0 fixture with CDATA and relative link resolution") {
+        net::FetchResponse resp;
+        resp.final_uri = net::parse_uri("https://example.org/feed.xml").value();
+        resp.mime_type = "application/xml";
+        resp.raw_bytes = read_fixture_bytes("sample_rss.xml");
+
+        auto out_res = ingest::ingest_response(resp, store);
+        REQUIRE(out_res.is_ok());
+        const auto& out = out_res.value();
+        CHECK(out.document->origin_kind() == core::DocumentOriginKind::Feed);
+        CHECK(out.document->title() == "Xanadu Research RSS");
+        REQUIRE(out.outbound_links.size() == 2);
+        CHECK(out.outbound_links[0].target_canonical_uri == "https://example.org/posts/transclusion");
+        CHECK(out.outbound_links[1].target_canonical_uri == "https://example.org/posts/gemini-tofu");
+        const std::string text = out.document->text_all();
+        CHECK(text.find("Zero-copy PieceTable references") != std::string::npos);
+        CHECK(text.find("<b>") == std::string::npos);
+    }
+
+    SUBCASE("Atom 1.0 Japanese fixture") {
+        net::FetchResponse resp;
+        resp.final_uri = net::parse_uri("https://example.jp/atom.xml").value();
+        resp.mime_type = "application/atom+xml";
+        resp.raw_bytes = read_fixture_bytes("sample_atom.xml");
+
+        auto out_res = ingest::ingest_response(resp, store);
+        REQUIRE(out_res.is_ok());
+        const auto& out = out_res.value();
+        CHECK(out.document->origin_kind() == core::DocumentOriginKind::Feed);
+        CHECK(out.document->title() == "ザナドゥ Atom フィード");
+        REQUIRE(out.outbound_links.size() == 1);
+        CHECK(out.outbound_links[0].target_canonical_uri == "https://example.jp/atom/1");
+        CHECK(out.document->text_all().find("第1回 トランスクルージョン入門") != std::string::npos);
+    }
+}
+

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>ザナドゥ Atom フィード</title>
+  <subtitle>日本語 Atom 1.0 テスト</subtitle>
+  <entry>
+    <title>第1回 トランスクルージョン入門</title>
+    <link rel="alternate" href="https://example.jp/atom/1"/>
+    <updated>2026-12-04T12:00:00Z</updated>
+    <summary>Atom 1.0 エントリを統一 XanaduDocument へ変換します。</summary>
+  </entry>
+</feed>
