@@ -1,0 +1,14 @@
+# Agent Development Guidelines (AGENTS.md)
+
+Read `docs/SPEC.md` completely before writing or modifying code.
+
+## Core Rules
+1. **One Step, One Module**: Implement strictly one step/module at a time according to Section 4 of `docs/SPEC.md`. Do not jump ahead to UI code while headless layers (`net/`, `core/`, `ingest/`) have failing tests.
+2. **Headless Testability First**: Keep `src/net/`, `src/core/`, `src/ingest/`, `src/js/`, and `src/layout/` completely free of SDL3/ImGui headers. Every new module must ship with `doctest` unit tests in `tests/`.
+3. **Verify Before Moving On**: Run `cmake --build` and `ctest --output-on-failure` after each change. Only proceed when all tests pass cleanly.
+4. **Offline-Safe Tests**: Put HTML and Gophermap test inputs under `tests/fixtures/` so `ctest` passes without internet access. Mark any live-network smoke tests as opt-in.
+5. **Windows-Friendly Dependencies**:
+   - Use `curl` with `non-http` and `ssl` features in `vcpkg.json` (resolves to Windows Schannel automatically; never pull OpenSSL on Windows).
+   - Pin `quickjs-ng` to `v0.18.0` or newer (never pre-0.16).
+   - Do not add new third-party dependencies outside `docs/SPEC.md` without updating `docs/SPEC.md` first.
+6. **Keep Changes Scoped**: Prefer small, reviewable commits/PRs mapped to individual steps in `docs/SPEC.md`.
