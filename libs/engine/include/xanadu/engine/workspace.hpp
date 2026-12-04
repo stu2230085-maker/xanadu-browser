@@ -6,15 +6,22 @@
 #include <xanadu/engine/session_store.hpp>
 #include <xanadu/engine/tab_manager.hpp>
 #include <xanadu/layout/layout_engine.hpp>
+#include <xanadu/media/image_cache.hpp>
 #include <xanadu/net/async_fetch_pool.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
 #include <xanadu/search/search_index.hpp>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace xanadu::engine {
@@ -69,9 +76,22 @@ public:
     void go_forward(std::size_t pane_idx);
     std::size_t tick();
 
-    // Local xanadu:// note & zero-copy transclusion workflow
+    // Local xanadu:// note & zero-copy transclusion workflow (text & rectangular image regions)
     void open_or_create_xanadu_note(std::size_t pane_idx, std::size_t tab_idx, const std::string& canonical_uri);
     bool transclude_into_tab(std::size_t target_pane_idx, std::size_t target_tab_idx, const core::SpanRef& foreign_span);
+    bool transclude_image_into_tab(
+        std::size_t target_pane_idx,
+        std::size_t target_tab_idx,
+        const core::ImageSpanRef& source_image,
+        std::string_view alt_text = {});
+
+    // RAM-only Tor-aware decoded image cache & async loader
+    [[nodiscard]] const std::shared_ptr<media::ImageCache>& image_cache() const noexcept { return image_cache_; }
+    [[nodiscard]] std::uint64_t image_cache_epoch() const noexcept {
+        return image_cache_epoch_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] layout::ImageSizeProvider make_image_size_provider() const;
+    void request_image_load(const TabState& tab, std::string_view image_uri);
 
     // Cross-protocol FTS5 search (xanadu://search)
     [[nodiscard]] search::SearchIndex* search_index() noexcept { return search_index_.get(); }
@@ -107,16 +127,32 @@ public:
     [[nodiscard]] CommandBus& command_bus() noexcept { return command_bus_; }
 
 private:
+    struct ImageFetchJob {
+        net::ParsedUri uri;
+        privacy::IsolationContext isolation;
+        bool persist_tor{false};
+    };
+
     void index_document_if_allowed(const TabState& tab);
+    void image_worker_loop();
 
     std::filesystem::path db_path_;
     std::shared_ptr<core::BufferStore> buffer_store_;
     std::shared_ptr<privacy::PrivacyManager> privacy_manager_;
     std::shared_ptr<net::TofuCertStore> tofu_store_;
+    std::shared_ptr<media::ImageCache> image_cache_;
     std::unique_ptr<core::LinkStore> link_store_;
     std::unique_ptr<SessionStore> session_store_;
     std::unique_ptr<search::SearchIndex> search_index_;
     std::unique_ptr<net::AsyncFetchPool> fetch_pool_;
+
+    std::atomic<std::uint64_t> image_cache_epoch_{0};
+    std::mutex image_queue_mutex_;
+    std::condition_variable image_queue_cv_;
+    std::deque<ImageFetchJob> image_queue_;
+    std::unordered_set<std::string> image_attempted_uris_;
+    bool image_worker_stop_{false};
+    std::thread image_worker_;
 
     layout::LayoutEngine layout_engine_;
     WorkspaceSettings settings_;

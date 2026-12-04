@@ -41,6 +41,7 @@ struct TabState {
     float cached_width{0.0f};
     std::uint8_t cached_layer_mask{0};
     bool cached_reader_hide_chrome{false};
+    std::uint64_t cached_image_epoch{0};
 
     layout::PaneViewportGeometry viewport_geom;
     std::optional<float> pending_scroll_target_y;
@@ -60,7 +61,9 @@ struct TabState {
         const layout::TextMeasurer& measurer,
         float viewport_width,
         std::uint8_t layer_mask,
-        bool reader_hide_chrome);
+        bool reader_hide_chrome,
+        const layout::ImageSizeProvider& image_size_provider = {},
+        std::uint64_t image_cache_epoch = 0);
 
     void attach_document(
         std::unique_ptr<core::XanaduDocument> doc,

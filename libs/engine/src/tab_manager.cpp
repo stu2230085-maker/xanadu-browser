@@ -10,7 +10,9 @@ void TabState::ensure_layout_up_to_date(
     const layout::TextMeasurer& measurer,
     float viewport_width,
     std::uint8_t layer_mask,
-    bool reader_hide_chrome) {
+    bool reader_hide_chrome,
+    const layout::ImageSizeProvider& image_size_provider,
+    std::uint64_t image_cache_epoch) {
 
     if (!document) {
         layout_cache = layout::LayoutOutput{};
@@ -21,7 +23,8 @@ void TabState::ensure_layout_up_to_date(
         (layout_cache.doc_revision != document->revision()) ||
         (std::fabs(cached_width - viewport_width) > 1.0f) ||
         (cached_layer_mask != layer_mask) ||
-        (cached_reader_hide_chrome != reader_hide_chrome);
+        (cached_reader_hide_chrome != reader_hide_chrome) ||
+        (cached_image_epoch != image_cache_epoch);
 
     if (!dirty) {
         return;
@@ -31,11 +34,13 @@ void TabState::ensure_layout_up_to_date(
     cfg.viewport_width = viewport_width;
     cfg.visible_layer_mask = layer_mask;
     cfg.reader_hide_chrome = reader_hide_chrome;
+    cfg.image_size_provider = image_size_provider;
 
     layout_cache = engine.layout_document(*document, measurer, cfg);
     cached_width = viewport_width;
     cached_layer_mask = layer_mask;
     cached_reader_hide_chrome = reader_hide_chrome;
+    cached_image_epoch = image_cache_epoch;
 }
 
 void TabState::attach_document(
