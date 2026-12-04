@@ -26,3 +26,13 @@ xanadu_add_test(
     WITH_FIXTURES
     MSVC_LARGE_STACK
 )
+
+xanadu_add_test(
+    NAME test_e2e_workflow
+    SOURCES
+        tests/test_e2e_workflow.cpp
+    DEPS
+        Xanadu::engine
+    WITH_FIXTURES
+    MSVC_LARGE_STACK
+)

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(xanadu-browser
-    VERSION 0.1.0
+    VERSION 0.2.0
     LANGUAGES CXX C
 )
 
@@ -10,10 +10,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(XANADU_BUILD_TESTS "Build doctest unit test suites" ON)
+option(XANADU_BUILD_UI "Build SDL3 + Dear ImGui desktop browser executable" ON)
 
 include(cmake/XanaduTargets.cmake)
 include(FetchContent)
 
+# ---------------------------------------------------------------------------
+# Test framework (doctest via FetchContent, offline-safe fixtures)
+# ---------------------------------------------------------------------------
 if(XANADU_BUILD_TESTS)
     include(CTest)
     set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
@@ -27,9 +31,10 @@ if(XANADU_BUILD_TESTS)
     FetchContent_MakeAvailable(doctest)
 endif()
 
-add_subdirectory(libs/foundation)
-
-# Layer 1, 2, 3 dependencies (vcpkg or system/FetchContent fallback)
+# ---------------------------------------------------------------------------
+# Headless third-party dependencies (vcpkg or system/FetchContent fallback)
+# Note: SDL3 and Dear ImGui are isolated strictly inside apps/desktop/CMakeLists.txt.
+# ---------------------------------------------------------------------------
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -62,111 +67,21 @@ else()
     set(XANADU_LEXBOR_TARGET lexbor_static)
 endif()
 
-add_subdirectory(libs/core)
-add_subdirectory(libs/net)
-add_subdirectory(libs/protocols)
-add_subdirectory(libs/layout)
-add_subdirectory(libs/js)
-add_subdirectory(libs/engine)
+# ---------------------------------------------------------------------------
+# Modular Headless Libraries (strict upward DAG order)
+# ---------------------------------------------------------------------------
+add_subdirectory(libs/foundation) # Rank 10
+add_subdirectory(libs/core)       # Rank 20
+add_subdirectory(libs/net)        # Rank 30
+add_subdirectory(libs/protocols)  # Rank 40
+add_subdirectory(libs/layout)     # Rank 40
+add_subdirectory(libs/js)         # Rank 45
+add_subdirectory(libs/engine)     # Rank 60
 
 # ---------------------------------------------------------------------------
-# Layer 6: src/ui/ (SDL3 + Dear ImGui v1.93.1-docking Desktop Browser Shell)
+# Applications
 # ---------------------------------------------------------------------------
-option(XANADU_BUILD_UI "Build SDL3 + Dear ImGui desktop browser executable" ON)
-
+add_subdirectory(apps/cli)
 if(XANADU_BUILD_UI)
-    find_package(SDL3 CONFIG QUIET)
-    if(NOT TARGET SDL3::SDL3)
-        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-        set(SDL_STATIC ON CACHE BOOL "" FORCE)
-        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-        FetchContent_Declare(
-            SDL3
-            GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-            GIT_TAG        release-3.2.10
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_MakeAvailable(SDL3)
-    endif()
-
-    FetchContent_Declare(
-        imgui
-        GIT_REPOSITORY https://github.com/ocornut/imgui.git
-        GIT_TAG        v1.93.1-docking
-        GIT_SHALLOW    TRUE
-    )
-    FetchContent_MakeAvailable(imgui)
-
-    add_library(xanadu_imgui STATIC
-        ${imgui_SOURCE_DIR}/imgui.cpp
-        ${imgui_SOURCE_DIR}/imgui_draw.cpp
-        ${imgui_SOURCE_DIR}/imgui_tables.cpp
-        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-        ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-        ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
-    )
-    target_include_directories(xanadu_imgui PUBLIC
-        ${imgui_SOURCE_DIR}
-        ${imgui_SOURCE_DIR}/backends
-    )
-    target_link_libraries(xanadu_imgui PUBLIC SDL3::SDL3)
-
-    add_executable(xanadu-browser
-        src/main.cpp
-        src/ui/font_manager.cpp
-        src/ui/pane_controller.cpp
-        src/ui/bridge_renderer.cpp
-        src/ui/inspector_panel.cpp
-        src/ui/command_palette.cpp
-        src/ui/app.cpp
-    )
-    target_include_directories(xanadu-browser PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(xanadu-browser PRIVATE
-        Xanadu::net
-        Xanadu::core
-        Xanadu::protocols
-        Xanadu::js
-        Xanadu::layout
-        xanadu_imgui
-        SDL3::SDL3
-        xanadu_compiler_flags
-    )
-    if(MSVC)
-        target_link_options(xanadu-browser PRIVATE /STACK:8388608)
-    endif()
-endif()
-
-# Minimal CLI smoke/fetch runner (Step 1 deliverable)
-add_executable(xanadu-fetch
-    src/cli_fetch_main.cpp
-)
-target_include_directories(xanadu-fetch PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(xanadu-fetch PRIVATE
-    Xanadu::net
-    xanadu_compiler_flags
-)
-
-# ---------------------------------------------------------------------------
-# Legacy Unit Tests (migrated per module into libs/*/tests/)
-# ---------------------------------------------------------------------------
-if(XANADU_BUILD_TESTS)
-    add_executable(test_e2e_workflow
-        tests/test_e2e_workflow.cpp
-    )
-    target_link_libraries(test_e2e_workflow PRIVATE
-        Xanadu::protocols
-        xanadu_layout
-        doctest::doctest
-        xanadu_compiler_flags
-    )
-    target_compile_definitions(test_e2e_workflow PRIVATE
-        XANADU_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-    )
-    add_test(NAME test_e2e_workflow COMMAND test_e2e_workflow)
+    add_subdirectory(apps/desktop)
 endif()

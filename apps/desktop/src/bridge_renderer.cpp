@@ -1,4 +1,6 @@
-#include "ui/bridge_renderer.hpp"
+#include "bridge_renderer.hpp"
+
+#include <xanadu/layout/bridge_geometry.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -16,8 +18,8 @@ void draw_single_ribbon(
     ImDrawList* dl,
     const layout::BridgeRibbonVisual& vis,
     bool hovered,
-    PaneState& left_pane,
-    PaneState& right_pane) {
+    engine::TabState& left_tab,
+    engine::TabState& right_tab) {
 
     const ImU32 fill_col = (vis.link_type == core::LinkType::Transclusion)
         ? (hovered ? IM_COL32(88, 166, 255, 115) : IM_COL32(88, 166, 255, 58))
@@ -26,7 +28,6 @@ void draw_single_ribbon(
         ? (hovered ? IM_COL32(140, 210, 255, 240) : IM_COL32(88, 166, 255, 185))
         : (hovered ? IM_COL32(110, 235, 175, 240) : IM_COL32(63, 185, 132, 175));
 
-    // Draw edge pins on both pane borders (clicking an off-screen pin scrolls smoothly to that span)
     const float pin_w = 6.0f;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
@@ -38,7 +39,7 @@ void draw_single_ribbon(
         point_in_rect(mouse, lx0 - 4.0f, vis.left_y0 - 4.0f, lx1 + 4.0f, vis.left_y1 + 4.0f)) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (clicked) {
-            left_pane.pending_scroll_target_y = std::max(0.0f, vis.target_left_doc_y - 40.0f);
+            left_tab.pending_scroll_target_y = std::max(0.0f, vis.target_left_doc_y - 40.0f);
         }
     }
 
@@ -49,65 +50,52 @@ void draw_single_ribbon(
         point_in_rect(mouse, rx0 - 4.0f, vis.right_y0 - 4.0f, rx1 + 4.0f, vis.right_y1 + 4.0f)) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (clicked) {
-            right_pane.pending_scroll_target_y = std::max(0.0f, vis.target_right_doc_y - 40.0f);
+            right_tab.pending_scroll_target_y = std::max(0.0f, vis.target_right_doc_y - 40.0f);
         }
     }
 
-    if (!vis.draw_cross_curve) {
-        return;
-    }
+    if (!vis.draw_cross_curve) return;
 
-    // 24-segment quad strip avoids concave S-curve polygon artifacts
     const auto quads = layout::tessellate_bridge_ribbon(vis, 24);
     for (const auto& q : quads) {
         dl->AddQuadFilled(
-            ImVec2(q.x0, q.y0),
-            ImVec2(q.x1, q.y1),
-            ImVec2(q.x2, q.y2),
-            ImVec2(q.x3, q.y3),
+            ImVec2(q.x0, q.y0), ImVec2(q.x1, q.y1),
+            ImVec2(q.x2, q.y2), ImVec2(q.x3, q.y3),
             fill_col);
     }
 
-    // Smooth top and bottom cubic Bezier outlines
     const float dx = vis.right_x - vis.left_x;
     const float handle = std::max(24.0f, std::fabs(dx) * 0.45f);
     const float thickness = hovered ? 2.0f : 1.25f;
     dl->AddBezierCubic(
-        ImVec2(vis.left_x, vis.left_y0),
-        ImVec2(vis.left_x + handle, vis.left_y0),
-        ImVec2(vis.right_x - handle, vis.right_y0),
-        ImVec2(vis.right_x, vis.right_y0),
+        ImVec2(vis.left_x, vis.left_y0), ImVec2(vis.left_x + handle, vis.left_y0),
+        ImVec2(vis.right_x - handle, vis.right_y0), ImVec2(vis.right_x, vis.right_y0),
         stroke_col, thickness, 24);
     dl->AddBezierCubic(
-        ImVec2(vis.left_x, vis.left_y1),
-        ImVec2(vis.left_x + handle, vis.left_y1),
-        ImVec2(vis.right_x - handle, vis.right_y1),
-        ImVec2(vis.right_x, vis.right_y1),
+        ImVec2(vis.left_x, vis.left_y1), ImVec2(vis.left_x + handle, vis.left_y1),
+        ImVec2(vis.right_x - handle, vis.right_y1), ImVec2(vis.right_x, vis.right_y1),
         stroke_col, thickness, 24);
 }
 
 } // namespace
 
 void BridgeRenderer::render_bridges(
-    std::vector<PaneState>& panes,
+    std::vector<engine::PaneModel>& panes,
     const core::LinkStore& link_store,
     const layout::TextMeasurer& measurer,
     const ImVec2& canvas_min,
     const ImVec2& canvas_max) const {
 
-    if (panes.size() < 2) {
-        return;
-    }
+    if (panes.size() < 2) return;
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     dl->PushClipRect(canvas_min, canvas_max, true);
-
     const ImVec2 mouse = ImGui::GetIO().MousePos;
 
     for (std::size_t i = 0; i + 1 < panes.size(); ++i) {
-        PaneState& left = panes[i];
-        PaneState& right = panes[i + 1];
-        if (!left.document || !right.document) {
+        auto* left = panes[i].active_tab();
+        auto* right = panes[i + 1].active_tab();
+        if (left == nullptr || right == nullptr || !left->document || !right->document) {
             continue;
         }
 
@@ -118,15 +106,14 @@ void BridgeRenderer::render_bridges(
         };
         std::vector<PendingPair> pairs;
 
-        // 1. Live in-memory PieceTable transclusion matching (updates at 60fps while editing with zero SQLite queries)
         {
             std::uint32_t r_cursor = 0;
-            for (const auto& p : right.document->piece_table().pieces()) {
+            for (const auto& p : right->document->piece_table().pieces()) {
                 if (p.source == core::BufferSource::ExternalTransclusion && p.byte_length > 0) {
                     const core::SpanRef origin{p.origin_doc_id, p.byte_offset, p.byte_length};
-                    auto l_rects = left.layout_cache.span_rects.rects_for_origin_span(*left.document, origin, measurer);
+                    auto l_rects = left->layout_cache.span_rects.rects_for_origin_span(*left->document, origin, measurer);
                     if (!l_rects.empty()) {
-                        auto r_rects = right.layout_cache.span_rects.rects_for_logical_range(
+                        auto r_rects = right->layout_cache.span_rects.rects_for_logical_range(
                             core::LogicalRange{r_cursor, r_cursor + p.byte_length}, measurer);
                         if (!r_rects.empty()) {
                             pairs.push_back(PendingPair{std::move(l_rects), std::move(r_rects), core::LinkType::Transclusion});
@@ -138,12 +125,12 @@ void BridgeRenderer::render_bridges(
         }
         {
             std::uint32_t l_cursor = 0;
-            for (const auto& p : left.document->piece_table().pieces()) {
+            for (const auto& p : left->document->piece_table().pieces()) {
                 if (p.source == core::BufferSource::ExternalTransclusion && p.byte_length > 0) {
                     const core::SpanRef origin{p.origin_doc_id, p.byte_offset, p.byte_length};
-                    auto r_rects = right.layout_cache.span_rects.rects_for_origin_span(*right.document, origin, measurer);
+                    auto r_rects = right->layout_cache.span_rects.rects_for_origin_span(*right->document, origin, measurer);
                     if (!r_rects.empty()) {
-                        auto l_rects = left.layout_cache.span_rects.rects_for_logical_range(
+                        auto l_rects = left->layout_cache.span_rects.rects_for_logical_range(
                             core::LogicalRange{l_cursor, l_cursor + p.byte_length}, measurer);
                         if (!l_rects.empty()) {
                             pairs.push_back(PendingPair{std::move(l_rects), std::move(r_rects), core::LinkType::Transclusion});
@@ -154,15 +141,14 @@ void BridgeRenderer::render_bridges(
             }
         }
 
-        // 2. Stored hyperlink / custom span links from LinkStore between left and right documents
-        if (auto fwd = link_store.get_forward_links(left.document->id()); fwd.is_ok()) {
+        if (auto fwd = link_store.get_forward_links(left->document->id()); fwd.is_ok()) {
             for (const auto& rec : fwd.value()) {
                 if (rec.type == core::LinkType::Transclusion) continue;
-                if (rec.target.doc_id == right.document->id() ||
-                    rec.target.doc_id.value == right.document->canonical_uri()) {
-                    auto l_rects = left.layout_cache.span_rects.rects_for_logical_range(
+                if (rec.target.doc_id == right->document->id() ||
+                    rec.target.doc_id.value == right->document->canonical_uri()) {
+                    auto l_rects = left->layout_cache.span_rects.rects_for_logical_range(
                         core::LogicalRange{rec.source.byte_offset, rec.source.end_offset()}, measurer);
-                    auto r_rects = right.layout_cache.span_rects.rects_for_logical_range(
+                    auto r_rects = right->layout_cache.span_rects.rects_for_logical_range(
                         core::LogicalRange{rec.target.byte_offset, std::max(rec.target.end_offset(), 1U)}, measurer);
                     if (!l_rects.empty() && !r_rects.empty()) {
                         pairs.push_back(PendingPair{std::move(l_rects), std::move(r_rects), rec.type});
@@ -173,15 +159,15 @@ void BridgeRenderer::render_bridges(
 
         for (const auto& pair : pairs) {
             auto vis = layout::compute_bridge_ribbon(
-                pair.left_rects, left.viewport_geom,
-                pair.right_rects, right.viewport_geom,
+                pair.left_rects, left->viewport_geom,
+                pair.right_rects, right->viewport_geom,
                 pair.type, false);
 
             const bool hovered =
                 point_in_rect(mouse, vis.left_x - 16.0f, vis.left_y0 - 4.0f, vis.left_x + 12.0f, vis.left_y1 + 4.0f) ||
                 point_in_rect(mouse, vis.right_x - 12.0f, vis.right_y0 - 4.0f, vis.right_x + 16.0f, vis.right_y1 + 4.0f);
 
-            draw_single_ribbon(dl, vis, hovered, left, right);
+            draw_single_ribbon(dl, vis, hovered, *left, *right);
         }
     }
 

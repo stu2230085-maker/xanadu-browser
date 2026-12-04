@@ -1,6 +1,6 @@
 #pragma once
 
-#include "net/uri.hpp"
+#include <xanadu/net/uri.hpp>
 
 #include <imgui.h>
 
@@ -8,7 +8,6 @@
 
 namespace xanadu::ui {
 
-// Converts 0xRRGGBBAA (used by headless layout/) to ImGui's packed ABGR ImU32.
 [[nodiscard]] inline ImU32 rgba_to_imu32(std::uint32_t rgba) noexcept {
     const auto r = static_cast<std::uint8_t>((rgba >> 24) & 0xFFU);
     const auto g = static_cast<std::uint8_t>((rgba >> 16) & 0xFFU);
@@ -23,8 +22,11 @@ struct ProtocolBadgeStyle {
     ImVec4 fg;
 };
 
-[[nodiscard]] inline ProtocolBadgeStyle badge_for_scheme(net::Scheme scheme) noexcept {
-    switch (scheme) {
+[[nodiscard]] inline ProtocolBadgeStyle badge_for_uri(const net::ParsedUri& uri) noexcept {
+    if (uri.host.ends_with(".onion") || uri.host == "onion") {
+        return {"ONION", ImVec4(0.38f, 0.16f, 0.56f, 1.0f), ImVec4(0.95f, 0.88f, 1.00f, 1.0f)}; // Violet
+    }
+    switch (uri.scheme) {
         case net::Scheme::Https:
         case net::Scheme::Http:
             return {"HTTPS", ImVec4(0.14f, 0.45f, 0.34f, 1.0f), ImVec4(0.85f, 1.00f, 0.93f, 1.0f)}; // Mint

@@ -1,16 +1,8 @@
 #pragma once
 
-#include <functional>
-#include <string>
-#include <vector>
+#include <xanadu/engine/command_bus.hpp>
 
 namespace xanadu::ui {
-
-struct CommandAction {
-    std::string label;
-    std::string shortcut;
-    std::function<void()> callback;
-};
 
 class CommandPalette {
 public:
@@ -22,7 +14,7 @@ public:
     void close() noexcept { is_open_ = false; }
     [[nodiscard]] bool is_open() const noexcept { return is_open_; }
 
-    void render(const std::vector<CommandAction>& actions);
+    void render(const engine::CommandBus& bus);
 
 private:
     bool is_open_{false};

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "layout/text_measurer.hpp"
+#include <xanadu/layout/text_measurer.hpp>
 
 #include <imgui.h>
 
@@ -10,8 +10,6 @@ namespace xanadu::ui {
 
 class FontManager final : public layout::TextMeasurer {
 public:
-    // Loads a Japanese-capable TTF/TTC font (bundled Noto Sans JP -> Windows Yu Gothic/Meiryo -> Linux Noto CJK)
-    // and falls back gracefully to ImGui's built-in font if none is installed.
     void load_fonts();
 
     [[nodiscard]] ImFont* font_for_role(layout::FontRole role) const noexcept;

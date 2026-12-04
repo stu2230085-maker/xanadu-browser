@@ -1,4 +1,4 @@
-#include "ui/font_manager.hpp"
+#include "font_manager.hpp"
 
 #include <filesystem>
 #include <vector>
@@ -30,7 +30,6 @@ void FontManager::load_fonts() {
             ImFontConfig cfg;
             cfg.OversampleH = 2;
             cfg.OversampleV = 1;
-            // Dear ImGui 1.92+ dynamic font atlas automatically rasterizes CJK glyphs on demand without fixed glyph ranges
             body_font_ = io.Fonts->AddFontFromFileTTF(path, 16.0f, &cfg);
             if (body_font_ != nullptr) {
                 loaded_font_path_ = path;
@@ -57,9 +56,7 @@ void FontManager::load_fonts() {
         std::error_code ec;
         if (std::filesystem::exists(path, ec)) {
             mono_font_ = io.Fonts->AddFontFromFileTTF(path, 14.0f);
-            if (mono_font_ != nullptr) {
-                break;
-            }
+            if (mono_font_ != nullptr) break;
         }
     }
     if (mono_font_ == nullptr) {
@@ -94,13 +91,9 @@ layout::FontMetrics FontManager::font_metrics(layout::FontRole role) const noexc
 }
 
 float FontManager::measure_width(layout::FontRole role, std::string_view utf8_text) const noexcept {
-    if (utf8_text.empty()) {
-        return 0.0f;
-    }
+    if (utf8_text.empty()) return 0.0f;
     ImFont* f = font_for_role(role);
-    if (f == nullptr) {
-        return static_cast<float>(utf8_text.size()) * 8.0f;
-    }
+    if (f == nullptr) return static_cast<float>(utf8_text.size()) * 8.0f;
     const float sz = font_size_for_role(role);
     const ImVec2 dims = f->CalcTextSizeA(sz, 1e6f, 0.0f, utf8_text.data(), utf8_text.data() + utf8_text.size());
     return dims.x;

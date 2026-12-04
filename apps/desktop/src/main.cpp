@@ -1,5 +1,6 @@
-#include "net/fetcher.hpp"
-#include "ui/app.hpp"
+#include "app.hpp"
+
+#include <xanadu/net/fetcher.hpp>
 
 int main(int, char**) {
     xanadu::net::CurlGlobalGuard curl_guard;

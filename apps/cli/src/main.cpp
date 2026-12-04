@@ -1,11 +1,11 @@
-#include "net/fetcher.hpp"
-#include "net/uri.hpp"
+#include <xanadu/net/fetcher.hpp>
+#include <xanadu/net/uri.hpp>
 
 #include <iostream>
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: xanadu-fetch <uri>\n";
+        std::cerr << "Usage: xanadu-cli <uri>\n";
         return 1;
     }
 
