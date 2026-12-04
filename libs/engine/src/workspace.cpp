@@ -64,6 +64,12 @@ Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
         tofu_store_ = std::make_shared<net::TofuCertStore>(std::move(mem_tofu.value()));
     }
 
+    if (auto snap_res = versioning::SnapshotStore::open(db_path_); snap_res.is_ok()) {
+        snapshot_store_ = std::make_unique<versioning::SnapshotStore>(std::move(snap_res.value()));
+    } else if (auto mem_snap = versioning::SnapshotStore::open(":memory:"); mem_snap.is_ok()) {
+        snapshot_store_ = std::make_unique<versioning::SnapshotStore>(std::move(mem_snap.value()));
+    }
+
     fetch_pool_ = std::make_unique<net::AsyncFetchPool>(
         fetch_workers, net::FetchOptions{}, privacy_manager_, tofu_store_);
 
@@ -443,6 +449,7 @@ std::size_t Workspace::tick() {
         }
 
         index_document_if_allowed(*target_tab);
+        capture_snapshot_if_allowed(*target_tab);
     }
     return processed;
 }
@@ -459,6 +466,80 @@ void Workspace::index_document_if_allowed(const TabState& tab) {
     ctx.ephemeral_tor_session = tab.ephemeral_tor_session;
     ctx.user_opted_in_tor_persistence = settings_.persist_tor_history;
     (void)search_index_->index_document(*tab.document, ctx);
+}
+
+void Workspace::capture_snapshot_if_allowed(const TabState& tab) {
+    if (!snapshot_store_ || !tab.document) return;
+    if (tab.current_uri.scheme == net::Scheme::Xanadu && tab.current_uri.host == "search") {
+        return;
+    }
+    privacy::DocumentPrivacyContext ctx;
+    ctx.canonical_uri = tab.document->canonical_uri();
+    ctx.host = tab.current_uri.host;
+    ctx.routed_via_tor = tab.routed_via_tor;
+    ctx.ephemeral_tor_session = tab.ephemeral_tor_session;
+    ctx.user_opted_in_tor_persistence = settings_.persist_tor_history;
+    (void)snapshot_store_->capture_snapshot(*tab.document, ctx);
+}
+
+std::vector<versioning::SnapshotMeta> Workspace::list_snapshots_for_uri(
+    std::string_view canonical_uri, std::size_t limit) const {
+    if (!snapshot_store_ || canonical_uri.empty()) return {};
+    auto res = snapshot_store_->list_snapshots(canonical_uri, limit);
+    if (res.is_err()) return {};
+    return std::move(res.value());
+}
+
+bool Workspace::open_diff_view(std::int64_t old_snapshot_id, std::int64_t new_snapshot_id) {
+    if (!snapshot_store_) return false;
+    auto old_res = snapshot_store_->load_snapshot(old_snapshot_id, buffer_store_);
+    auto new_res = snapshot_store_->load_snapshot(new_snapshot_id, buffer_store_);
+    if (old_res.is_err() || new_res.is_err()) {
+        return false;
+    }
+
+    while (panes_.size() < 2) {
+        (void)add_pane();
+    }
+    auto* left_tab = panes_[0].active_tab();
+    auto* right_tab = panes_[1].active_tab();
+    if (left_tab == nullptr || right_tab == nullptr) {
+        return false;
+    }
+
+    auto diff = versioning::compute_document_diff(*old_res.value(), *new_res.value());
+
+    left_tab->is_loading = false;
+    left_tab->address_input = old_res.value()->canonical_uri();
+    if (auto p = net::parse_uri(left_tab->address_input); p.is_ok()) {
+        left_tab->current_uri = std::move(p.value());
+    }
+    left_tab->status_message = "Diff Old Snapshot #" + std::to_string(old_snapshot_id);
+    left_tab->attach_document(std::move(old_res.value()), link_store_.get(), {}, false);
+
+    right_tab->is_loading = false;
+    right_tab->address_input = new_res.value()->canonical_uri();
+    if (auto p = net::parse_uri(right_tab->address_input); p.is_ok()) {
+        right_tab->current_uri = std::move(p.value());
+    }
+    right_tab->status_message = "Diff New Snapshot #" + std::to_string(new_snapshot_id) +
+        " (moved:" + std::to_string(diff.moved_count) +
+        " mod:" + std::to_string(diff.modified_count) +
+        " ins:" + std::to_string(diff.inserted_count) +
+        " del:" + std::to_string(diff.deleted_count) + ")";
+    right_tab->attach_document(std::move(new_res.value()), link_store_.get(), {}, false);
+
+    active_diff_ = std::move(diff);
+    return true;
+}
+
+bool Workspace::open_latest_diff_for_active_tab() {
+    const auto* tab = active_tab();
+    if (tab == nullptr || !tab->document) return false;
+    const auto snaps = list_snapshots_for_uri(tab->document->canonical_uri(), 2);
+    if (snaps.size() < 2) return false;
+    // snaps[0] is newest, snaps[1] is previous
+    return open_diff_view(snaps[1].snapshot_id, snaps[0].snapshot_id);
 }
 
 std::vector<search::SearchHit> Workspace::search_documents(

@@ -1,7 +1,10 @@
+#include <xanadu/core/buffer_store.hpp>
 #include <xanadu/net/fetcher.hpp>
 #include <xanadu/net/uri.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
 #include <xanadu/search/search_index.hpp>
+#include <xanadu/versioning/diff_engine.hpp>
+#include <xanadu/versioning/snapshot_store.hpp>
 
 #include <iostream>
 #include <memory>
@@ -13,7 +16,8 @@ namespace {
 void print_usage() {
     std::cerr << "Usage:\n"
               << "  xanadu-cli [--tor <socks5h://host:port>] [--tor-only] [--no-tracker-block] <uri>\n"
-              << "  xanadu-cli search <db_path> <query>\n";
+              << "  xanadu-cli search <db_path> <query>\n"
+              << "  xanadu-cli diff <db_path> <canonical_uri>\n";
 }
 
 int run_search_subcommand(int argc, char** argv) {
@@ -51,6 +55,67 @@ int run_search_subcommand(int argc, char** argv) {
     return 0;
 }
 
+const char* diff_kind_name(xanadu::versioning::DiffKind k) noexcept {
+    switch (k) {
+        case xanadu::versioning::DiffKind::Unchanged: return "UNCHANGED";
+        case xanadu::versioning::DiffKind::Moved:     return "MOVED";
+        case xanadu::versioning::DiffKind::Modified:  return "MODIFIED";
+        case xanadu::versioning::DiffKind::Deleted:   return "DELETED";
+        case xanadu::versioning::DiffKind::Inserted:  return "INSERTED";
+    }
+    return "UNKNOWN";
+}
+
+int run_diff_subcommand(int argc, char** argv) {
+    if (argc < 4) {
+        print_usage();
+        return 1;
+    }
+    const std::string db_path = argv[2];
+    const std::string uri = argv[3];
+
+    auto store_res = xanadu::versioning::SnapshotStore::open(db_path);
+    if (store_res.is_err()) {
+        std::cerr << "Failed to open snapshot database: " << db_path << "\n";
+        return 2;
+    }
+    auto list_res = store_res.value().list_snapshots(uri, 2);
+    if (list_res.is_err() || list_res.value().size() < 2) {
+        std::cerr << "Need at least 2 snapshots for URI: " << uri << "\n";
+        return 3;
+    }
+
+    auto buf = std::make_shared<xanadu::core::BufferStore>();
+    const auto& newer_meta = list_res.value()[0];
+    const auto& older_meta = list_res.value()[1];
+    auto old_doc = store_res.value().load_snapshot(older_meta.snapshot_id, buf);
+    auto new_doc = store_res.value().load_snapshot(newer_meta.snapshot_id, buf);
+    if (old_doc.is_err() || new_doc.is_err()) {
+        std::cerr << "Failed to load snapshots for diff.\n";
+        return 4;
+    }
+
+    const auto diff = xanadu::versioning::compute_document_diff(*old_doc.value(), *new_doc.value());
+    std::cout << "Diff " << uri << " (#" << older_meta.snapshot_id << " -> #" << newer_meta.snapshot_id << ")\n"
+              << "Summary: unchanged=" << diff.unchanged_count
+              << " moved=" << diff.moved_count
+              << " modified=" << diff.modified_count
+              << " deleted=" << diff.deleted_count
+              << " inserted=" << diff.inserted_count << "\n";
+    for (const auto& link : diff.links) {
+        if (link.kind == xanadu::versioning::DiffKind::Unchanged) continue;
+        std::cout << "  [" << diff_kind_name(link.kind) << "]";
+        if (link.old_span.has_value()) {
+            std::cout << " old=" << link.old_span->byte_offset << ".." << link.old_span->end_offset();
+        }
+        if (link.new_span.has_value()) {
+            std::cout << " new=" << link.new_span->byte_offset << ".." << link.new_span->end_offset();
+        }
+        std::cout << " (sim=" << link.similarity << ")\n";
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -61,6 +126,9 @@ int main(int argc, char** argv) {
 
     if (std::string_view(argv[1]) == "search") {
         return run_search_subcommand(argc, argv);
+    }
+    if (std::string_view(argv[1]) == "diff") {
+        return run_diff_subcommand(argc, argv);
     }
 
     xanadu::privacy::TorPolicyConfig policy_cfg;

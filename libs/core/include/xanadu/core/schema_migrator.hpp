@@ -14,7 +14,7 @@ namespace xanadu::core {
 // Shared by LinkStore, SessionStore, SearchIndex, TofuCertStore, and SnapshotStore.
 class SchemaMigrator {
 public:
-    static constexpr int kCurrentVersion = 4;
+    static constexpr int kCurrentVersion = 5;
 
     [[nodiscard]] static Result<int, CoreError> migrate(sqlite3* db);
     [[nodiscard]] static Result<int, CoreError> current_version(sqlite3* db);

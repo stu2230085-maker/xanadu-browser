@@ -75,6 +75,13 @@ void XanaduApp::register_commands() {
         workspace_.navigate_active_tab("xanadu://search", true);
         sync_omnibar_from_active_tab();
     }});
+    bus.register_command({"versioning.diff", "Time-Travel: Diff Latest 2 Snapshots", "", [this]() {
+        if (!workspace_.open_latest_diff_for_active_tab()) {
+            if (auto* tab = workspace_.active_tab(); tab != nullptr) {
+                tab->status_message = "Need at least 2 saved snapshots to diff";
+            }
+        }
+    }});
 }
 
 void XanaduApp::sync_omnibar_from_active_tab() {
@@ -595,7 +602,8 @@ void XanaduApp::render_frame() {
     if (workspace_.link_store() != nullptr) {
         bridge_renderer_.render_bridges(
             workspace_.panes(), *workspace_.link_store(), font_manager_,
-            canvas_origin, ImVec2(canvas_origin.x + canvas_w, canvas_origin.y + canvas_h));
+            canvas_origin, ImVec2(canvas_origin.x + canvas_w, canvas_origin.y + canvas_h),
+            workspace_.active_diff());
     }
 
     ImGui::Separator();
