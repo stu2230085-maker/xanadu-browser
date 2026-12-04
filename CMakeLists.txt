@@ -12,9 +12,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(XANADU_BUILD_TESTS "Build doctest unit test suites" ON)
 
 include(cmake/XanaduTargets.cmake)
+include(FetchContent)
+
+if(XANADU_BUILD_TESTS)
+    include(CTest)
+    set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
+    set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        doctest
+        GIT_REPOSITORY https://github.com/doctest/doctest.git
+        GIT_TAG        v2.5.3
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(doctest)
+endif()
+
+add_subdirectory(libs/foundation)
 
 # Layer 1, 2, 3 dependencies (vcpkg or system/FetchContent fallback)
-include(FetchContent)
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -238,20 +253,9 @@ target_link_libraries(xanadu-fetch PRIVATE
 )
 
 # ---------------------------------------------------------------------------
-# Unit Tests (doctest via FetchContent, offline-safe fixtures)
+# Legacy Unit Tests (migrated per module into libs/*/tests/)
 # ---------------------------------------------------------------------------
 if(XANADU_BUILD_TESTS)
-    include(CTest)
-
-    set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
-    set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(
-        doctest
-        GIT_REPOSITORY https://github.com/doctest/doctest.git
-        GIT_TAG        v2.5.3
-        GIT_SHALLOW    TRUE
-    )
-    FetchContent_MakeAvailable(doctest)
 
     add_executable(test_net
         tests/test_net.cpp
