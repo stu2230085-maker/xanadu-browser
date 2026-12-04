@@ -56,6 +56,20 @@ void XanaduApp::register_commands() {
         workspace_.navigate_active_tab("gopher://gopher.floodgap.com/", true);
         sync_omnibar_from_active_tab();
     }});
+    bus.register_command({"tor.newnym", "New Tor Circuit (SIGNAL NEWNYM)", "", [this]() {
+        const std::string msg = workspace_.rotate_tor_circuits();
+        if (auto* tab = workspace_.active_tab(); tab != nullptr) {
+            tab->status_message = msg;
+        }
+    }});
+    bus.register_command({"tor.toggle_only", "Toggle Tor-Only Routing Mode", "", [this]() {
+        if (const auto& pm = workspace_.privacy_manager(); pm != nullptr) {
+            const auto next = (pm->routing_mode() == privacy::RoutingMode::TorOnly)
+                ? privacy::RoutingMode::AutoOnion
+                : privacy::RoutingMode::TorOnly;
+            pm->set_routing_mode(next);
+        }
+    }});
 }
 
 void XanaduApp::sync_omnibar_from_active_tab() {
@@ -86,9 +100,9 @@ void XanaduApp::render_omnibar() {
     }
 
     ImGui::SameLine();
-    const float right_buttons_w = 270.0f;
+    const float right_buttons_w = 345.0f;
     ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - right_buttons_w));
-    if (ImGui::InputTextWithHint("##Omnibar", "https://, gopher://, file://, xanadu://...",
+    if (ImGui::InputTextWithHint("##Omnibar", "https://, gopher://, .onion, file://, xanadu://...",
             omnibar_buf_, sizeof(omnibar_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
         workspace_.navigate_active_tab(omnibar_buf_, true);
     }
@@ -96,6 +110,22 @@ void XanaduApp::render_omnibar() {
     ImGui::SameLine();
     if (ImGui::Button("Go")) {
         workspace_.navigate_active_tab(omnibar_buf_, true);
+    }
+    ImGui::SameLine();
+    const bool tor_active = (workspace_.privacy_manager() &&
+        workspace_.privacy_manager()->routing_mode() == privacy::RoutingMode::TorOnly) ||
+        (active && active->routed_via_tor);
+    if (tor_active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.22f, 0.65f, 1.0f));
+    }
+    if (ImGui::Button("NEWNYM")) {
+        const std::string msg = workspace_.rotate_tor_circuits();
+        if (auto* tab = workspace_.active_tab(); tab != nullptr) {
+            tab->status_message = msg;
+        }
+    }
+    if (tor_active) {
+        ImGui::PopStyleColor();
     }
     ImGui::SameLine();
     if (ImGui::Button("+Tab")) {
@@ -342,13 +372,26 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
 void XanaduApp::render_status_bar() {
     const auto* active = workspace_.active_tab();
     if (active == nullptr) return;
+
+    const char* tor_mode_label = "AUTO-ONION";
+    std::uint64_t epoch = 1;
+    if (const auto& pm = workspace_.privacy_manager(); pm != nullptr) {
+        epoch = pm->current_isolation_epoch();
+        switch (pm->routing_mode()) {
+            case privacy::RoutingMode::Direct: tor_mode_label = "DIRECT"; break;
+            case privacy::RoutingMode::AutoOnion: tor_mode_label = "AUTO-ONION"; break;
+            case privacy::RoutingMode::TorOnly: tor_mode_label = "TOR-ONLY"; break;
+        }
+    }
+
     std::string span_str = active->document ? active->document->id().value : "(empty)";
     if (active->document && active->selection_range.has_value()) {
         span_str += " [" + std::to_string(active->selection_range->start_byte) + ".." +
                     std::to_string(active->selection_range->end_byte) + "]";
     }
     const double js_kb = static_cast<double>(active->last_js_stats.memory_used_bytes) / 1024.0;
-    ImGui::Text("Span: %s  |  QuickJS: %.1f KiB (%.2f ms)  |  %s",
+    ImGui::Text("[%s E%llu]  |  Span: %s  |  QuickJS: %.1f KiB (%.2f ms)  |  %s",
+        tor_mode_label, static_cast<unsigned long long>(epoch),
         span_str.c_str(), js_kb, active->last_js_stats.last_exec_ms, active->status_message.c_str());
 }
 
@@ -375,7 +418,7 @@ void XanaduApp::render_frame() {
     ImGui::Separator();
 
     const float status_h = 26.0f;
-    const float inspector_w = inspector_open_ ? 288.0f : 0.0f;
+    const float inspector_w = inspector_open_ ? 300.0f : 0.0f;
     const ImVec2 canvas_origin = ImGui::GetCursorScreenPos();
     const float canvas_w = std::max(200.0f, ImGui::GetContentRegionAvail().x - inspector_w);
     const float canvas_h = std::max(100.0f, ImGui::GetContentRegionAvail().y - status_h - 6.0f);
@@ -392,13 +435,12 @@ void XanaduApp::render_frame() {
     }
     ImGui::EndChild();
 
-    if (inspector_open_ && workspace_.link_store() != nullptr) {
+    if (inspector_open_) {
         ImGui::SameLine();
-        inspector_panel_.render(inspector_open_, workspace_.active_tab(), *workspace_.link_store(),
-            workspace_.settings(), [this](const std::string& uri) {
-                workspace_.navigate_active_tab(uri, true);
-                sync_omnibar_from_active_tab();
-            });
+        inspector_panel_.render(inspector_open_, workspace_, [this](const std::string& uri) {
+            workspace_.navigate_active_tab(uri, true);
+            sync_omnibar_from_active_tab();
+        });
     }
 
     if (workspace_.link_store() != nullptr) {

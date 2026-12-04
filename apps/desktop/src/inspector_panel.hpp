@@ -1,7 +1,5 @@
 #pragma once
 
-#include <xanadu/core/link_store.hpp>
-#include <xanadu/engine/tab_manager.hpp>
 #include <xanadu/engine/workspace.hpp>
 
 #include <functional>
@@ -15,9 +13,7 @@ public:
 
     void render(
         bool& open,
-        const engine::TabState* active_tab,
-        const core::LinkStore& link_store,
-        engine::WorkspaceSettings& settings,
+        engine::Workspace& workspace,
         const NavigateCallback& on_open_uri) const;
 };
 
