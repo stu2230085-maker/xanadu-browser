@@ -39,6 +39,7 @@ target_link_libraries(xanadu_imgui PUBLIC SDL3::SDL3)
 add_executable(xanadu-browser
     src/main.cpp
     src/font_manager.cpp
+    src/texture_cache.cpp
     src/bridge_renderer.cpp
     src/inspector_panel.cpp
     src/command_palette.cpp

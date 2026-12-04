@@ -15,6 +15,7 @@ namespace xanadu::ui {
 namespace {
 
 constexpr const char* kTransclusionDndType = "XANADU_SPAN_REF";
+constexpr const char* kImageTransclusionDndType = "XANADU_IMG_SPAN";
 
 void copy_to_buf(char* dst, std::size_t dst_size, std::string_view src) noexcept {
     const std::size_t n = std::min(src.size(), dst_size - 1);
@@ -123,6 +124,7 @@ void XanaduApp::render_omnibar() {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.22f, 0.65f, 1.0f));
     }
     if (ImGui::Button("NEWNYM")) {
+        texture_cache_.purge_ephemeral();
         const std::string msg = workspace_.rotate_tor_circuits();
         if (auto* tab = workspace_.active_tab(); tab != nullptr) {
             tab->status_message = msg;
@@ -274,6 +276,19 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
             ImGui::EndDragDropSource();
         }
     }
+    if (active_image_crop_.has_value() && active_image_crop_->pane_idx == pane_idx &&
+        !active_image_crop_->dragging && active_image_crop_->crop.is_valid()) {
+        ImGui::SameLine();
+        ImGui::SmallButton("Drag Image Crop");
+        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+            int dummy = 1;
+            ImGui::SetDragDropPayload(kImageTransclusionDndType, &dummy, sizeof(dummy));
+            ImGui::Text("Transclude Image Crop (%.0f%% x %.0f%%)",
+                        active_image_crop_->crop.w * 100.0f,
+                        active_image_crop_->crop.h * 100.0f);
+            ImGui::EndDragDropSource();
+        }
+    }
     ImGui::Separator();
 
     const float footer_reserve = (tab->document && tab->document->is_mutable()) ? 36.0f : 0.0f;
@@ -297,7 +312,9 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         font_manager_,
         std::max(120.0f, win_size.x - 16.0f),
         workspace_.settings().layer_mask(),
-        workspace_.settings().reader_hide_chrome);
+        workspace_.settings().reader_hide_chrome,
+        workspace_.make_image_size_provider(),
+        workspace_.image_cache_epoch());
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -313,6 +330,16 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
             (void)workspace_.transclude_into_tab(pane_idx, pane.active_tab_index(), foreign);
             active_drag_payload_.reset();
         }
+        if (ImGui::AcceptDragDropPayload(kImageTransclusionDndType) != nullptr && active_image_crop_.has_value()) {
+            const core::ImageSpanRef img_ref{
+                core::DocumentId{active_image_crop_->origin_doc_id},
+                active_image_crop_->image_uri,
+                active_image_crop_->crop
+            };
+            (void)workspace_.transclude_image_into_tab(
+                pane_idx, pane.active_tab_index(), img_ref, active_image_crop_->alt_text);
+            active_image_crop_.reset();
+        }
         ImGui::EndDragDropTarget();
     }
 
@@ -326,6 +353,82 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         }
     }
 
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool win_hovered = ImGui::IsWindowHovered();
+    bool pointer_on_image = false;
+
+    // Render laid-out images (with UV crop & drag-marquee selection for rectangular image transclusion)
+    for (const auto& img : tab->layout_cache.images) {
+        const ImVec2 p0(origin.x + img.doc_rect.x, origin.y + img.doc_rect.y);
+        const ImVec2 p1(origin.x + img.doc_rect.right(), origin.y + img.doc_rect.bottom());
+        if (p1.y < win_pos.y || p0.y > win_pos.y + win_size.y) continue;
+
+        const auto decoded = workspace_.image_cache()
+            ? workspace_.image_cache()->get(img.image_uri)
+            : nullptr;
+        if (decoded) {
+            const ImTextureID tex = texture_cache_.get_or_upload(img.image_uri, *decoded);
+            if (tex != ImTextureID_Invalid) {
+                const ImVec2 uv0(img.uv_crop.x, img.uv_crop.y);
+                const ImVec2 uv1(img.uv_crop.x + img.uv_crop.w, img.uv_crop.y + img.uv_crop.h);
+                dl->AddImage(tex, p0, p1, uv0, uv1);
+            }
+        } else {
+            workspace_.request_image_load(*tab, img.image_uri);
+            const std::string label = "[IMG] " + (img.alt_text.empty() ? img.image_uri : img.alt_text);
+            ImFont* font = font_manager_.font_for_role(layout::FontRole::Monospace);
+            const float fsz = font_manager_.font_size_for_role(layout::FontRole::Monospace);
+            dl->AddText(font, fsz, ImVec2(p0.x + 8.0f, p0.y + 8.0f), IM_COL32(139, 148, 158, 255),
+                        label.data(), label.data() + label.size());
+        }
+
+        // Interactive rectangular crop drag on non-transcluded source images
+        const bool hovered_img = win_hovered && mouse.x >= p0.x && mouse.x <= p1.x &&
+                                 mouse.y >= p0.y && mouse.y <= p1.y;
+        if (hovered_img) {
+            pointer_on_image = true;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && tab->document) {
+                const float u = std::clamp((mouse.x - p0.x) / std::max(1.0f, img.doc_rect.w), 0.0f, 1.0f);
+                const float v = std::clamp((mouse.y - p0.y) / std::max(1.0f, img.doc_rect.h), 0.0f, 1.0f);
+                ImageCropSelection sel;
+                sel.pane_idx = pane_idx;
+                sel.origin_doc_id = tab->document->id().value;
+                sel.image_uri = img.image_uri;
+                sel.alt_text = img.alt_text;
+                sel.dragging = true;
+                sel.start_u = u;
+                sel.start_v = v;
+                sel.crop = {u, v, 0.01f, 0.01f};
+                active_image_crop_ = std::move(sel);
+            }
+        }
+        if (active_image_crop_.has_value() && active_image_crop_->pane_idx == pane_idx &&
+            active_image_crop_->image_uri == img.image_uri) {
+            if (active_image_crop_->dragging) {
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    const float cur_u = std::clamp((mouse.x - p0.x) / std::max(1.0f, img.doc_rect.w), 0.0f, 1.0f);
+                    const float cur_v = std::clamp((mouse.y - p0.y) / std::max(1.0f, img.doc_rect.h), 0.0f, 1.0f);
+                    const float x0 = std::min(active_image_crop_->start_u, cur_u);
+                    const float y0 = std::min(active_image_crop_->start_v, cur_v);
+                    const float w = std::max(0.02f, std::abs(cur_u - active_image_crop_->start_u));
+                    const float h = std::max(0.02f, std::abs(cur_v - active_image_crop_->start_v));
+                    active_image_crop_->crop = {x0, y0, std::min(w, 1.0f - x0), std::min(h, 1.0f - y0)};
+                } else {
+                    active_image_crop_->dragging = false;
+                }
+            }
+            const layout::Rect sub = layout::project_image_crop_rect(img.doc_rect, active_image_crop_->crop);
+            dl->AddRectFilled(
+                ImVec2(origin.x + sub.x, origin.y + sub.y),
+                ImVec2(origin.x + sub.right(), origin.y + sub.bottom()),
+                IM_COL32(88, 166, 255, 65), 2.0f);
+            dl->AddRect(
+                ImVec2(origin.x + sub.x, origin.y + sub.y),
+                ImVec2(origin.x + sub.right(), origin.y + sub.bottom()),
+                IM_COL32(121, 192, 255, 240), 2.0f, 0, 2.0f);
+        }
+    }
+
     if (tab->selection_range.has_value() && !tab->selection_range->empty()) {
         const auto sel_rects = tab->layout_cache.span_rects.rects_for_logical_range(*tab->selection_range, font_manager_);
         for (const auto& r : sel_rects) {
@@ -336,8 +439,6 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         }
     }
 
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const bool win_hovered = ImGui::IsWindowHovered();
     std::string clicked_href;
     std::optional<core::AnnotationId> clicked_elem_id;
 
@@ -366,7 +467,7 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         }
     }
 
-    if (win_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (win_hovered && !pointer_on_image && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         tab->selection_anchor = tab->layout_cache.span_rects.hit_test_byte_offset(
             mouse.x - origin.x, mouse.y - origin.y, font_manager_);
         tab->selection_range.reset();
@@ -527,6 +628,7 @@ int XanaduApp::run() {
         return 1;
     }
     SDL_SetRenderVSync(renderer, 1);
+    texture_cache_.set_renderer(renderer);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -569,6 +671,7 @@ int XanaduApp::run() {
         SDL_RenderPresent(renderer);
     }
 
+    texture_cache_.set_renderer(nullptr);
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

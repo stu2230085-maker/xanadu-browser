@@ -157,6 +157,33 @@ void BridgeRenderer::render_bridges(
             }
         }
 
+        // Rectangular image transclusions (Right transcludes cropped region from Left)
+        for (const auto& r_img : right->layout_cache.images) {
+            if (!r_img.transclusion_source.has_value()) continue;
+            if (r_img.transclusion_source->origin_doc_id != left->document->id()) continue;
+            for (const auto& l_img : left->layout_cache.images) {
+                if (l_img.image_uri == r_img.transclusion_source->image_uri) {
+                    const layout::Rect crop_rect =
+                        layout::project_image_crop_rect(l_img.doc_rect, r_img.transclusion_source->crop);
+                    pairs.push_back(PendingPair{{crop_rect}, {r_img.doc_rect}, core::LinkType::Transclusion});
+                    break;
+                }
+            }
+        }
+        // Symmetrically: Left transcludes cropped region from Right
+        for (const auto& l_img : left->layout_cache.images) {
+            if (!l_img.transclusion_source.has_value()) continue;
+            if (l_img.transclusion_source->origin_doc_id != right->document->id()) continue;
+            for (const auto& r_img : right->layout_cache.images) {
+                if (r_img.image_uri == l_img.transclusion_source->image_uri) {
+                    const layout::Rect crop_rect =
+                        layout::project_image_crop_rect(r_img.doc_rect, l_img.transclusion_source->crop);
+                    pairs.push_back(PendingPair{{l_img.doc_rect}, {crop_rect}, core::LinkType::Transclusion});
+                    break;
+                }
+            }
+        }
+
         for (const auto& pair : pairs) {
             auto vis = layout::compute_bridge_ribbon(
                 pair.left_rects, left->viewport_geom,
