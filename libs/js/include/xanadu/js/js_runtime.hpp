@@ -17,6 +17,7 @@ struct SandboxConfig {
     std::size_t memory_limit_bytes{32 * 1024 * 1024}; // 32 MiB hard heap cap
     std::size_t max_stack_bytes{512 * 1024};          // 512 KiB JS stack cap
     std::chrono::milliseconds timeout{500};           // 500 ms interrupt deadline per turn
+    std::uint32_t timer_granularity_ms{0};            // >0 (e.g. 100) quantizes Date & performance.now()
 };
 
 struct JsExecStats {

@@ -62,6 +62,52 @@ JsExecStats collect_stats(const detail::RuntimeState& state, double elapsed_ms, 
     return stats;
 }
 
+void install_timer_quantization(JSContext* ctx, std::uint32_t step_ms) {
+    if (ctx == nullptr || step_ms == 0) {
+        return;
+    }
+    const std::string script =
+        "(function(step) {\n"
+        "  'use strict';\n"
+        "  const quantize = (v) => Math.floor(v / step) * step;\n"
+        "  const OrigDate = globalThis.Date;\n"
+        "  const origDateNow = OrigDate.now.bind(OrigDate);\n"
+        "  function QuantizedDate(...args) {\n"
+        "    if (!new.target) {\n"
+        "      return new OrigDate(quantize(origDateNow())).toString();\n"
+        "    }\n"
+        "    if (args.length === 0) {\n"
+        "      return new OrigDate(quantize(origDateNow()));\n"
+        "    }\n"
+        "    return new OrigDate(...args);\n"
+        "  }\n"
+        "  QuantizedDate.prototype = OrigDate.prototype;\n"
+        "  Object.setPrototypeOf(QuantizedDate, OrigDate);\n"
+        "  QuantizedDate.now = () => quantize(origDateNow());\n"
+        "  QuantizedDate.parse = OrigDate.parse.bind(OrigDate);\n"
+        "  QuantizedDate.UTC = OrigDate.UTC.bind(OrigDate);\n"
+        "  globalThis.Date = QuantizedDate;\n"
+        "  const origPerf = globalThis.performance;\n"
+        "  const origPerfNow = (origPerf && typeof origPerf.now === 'function')\n"
+        "    ? origPerf.now.bind(origPerf)\n"
+        "    : () => origDateNow();\n"
+        "  const origTimeOrigin = (origPerf && typeof origPerf.timeOrigin === 'number')\n"
+        "    ? origPerf.timeOrigin\n"
+        "    : origDateNow();\n"
+        "  const frozenPerf = Object.freeze({\n"
+        "    now() { return quantize(origPerfNow()); },\n"
+        "    timeOrigin: quantize(origTimeOrigin)\n"
+        "  });\n"
+        "  globalThis.performance = frozenPerf;\n"
+        "  if (globalThis.window && typeof globalThis.window === 'object') {\n"
+        "    globalThis.window.performance = frozenPerf;\n"
+        "  }\n"
+        "})(" + std::to_string(step_ms) + ");\n";
+
+    JSValue val = JS_Eval(ctx, script.c_str(), script.size(), "<xanadu-timer-quantize>", JS_EVAL_TYPE_GLOBAL);
+    JS_FreeValue(ctx, val);
+}
+
 } // namespace
 
 struct JsSandboxContext::Impl {
@@ -83,6 +129,9 @@ struct JsSandboxContext::Impl {
                 JS_SetContextOpaque(state.ctx, &state);
                 detail::install_dom_proxy(state);
                 detail::install_xanadu_api(state);
+                if (config.timer_granularity_ms > 0) {
+                    install_timer_quantization(state.ctx, config.timer_granularity_ms);
+                }
             }
         }
     }
