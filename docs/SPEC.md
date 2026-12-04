@@ -124,3 +124,11 @@ Layers 1 through 5 **must have zero dependency on SDL3 or Dear ImGui** so that 8
 - **Deliverables**: Drag-and-drop transclusion UI, `xanadu://` local note persistence, Backlinks inspector panel, layer visibility toggles, `Ctrl+K` command palette.
 - **Done when**:
   - A user can open an HTTPS page in Pane 1 and a Gopher document in Pane 2, drag passages from both into a `xanadu://` note, restart the browser, and see the transclusions and glowing bridge ribbons restored intact.
+
+---
+
+## 5. Phase 2–3 Approved Dependency & Architecture Addendum
+- **Modular Monorepo (`libs/` + `apps/`)**: See `docs/ROADMAP.md` and `docs/adr/0001-phase2-monorepo-and-tor.md`.
+- **SQLite FTS5 (`sqlite3[fts5]`)**: Enable the built-in `fts5` feature on the existing `sqlite3` dependency in `vcpkg.json` for `libs/search`.
+- **Single-Header `stb_image.h` (`nothings/stb`)**: Authorized as the sole external header addition for `libs/media` (PNG/JPEG/GIF/BMP decoding with `STBI_NO_STDIO` and strict image-bomb dimension/byte limits; see `docs/adr/0002-phase3-search-protocols-media-diff.md`).
+
