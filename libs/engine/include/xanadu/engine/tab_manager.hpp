@@ -22,6 +22,7 @@ struct TabState {
     std::uint64_t active_nav_seq{0};
     std::stop_source active_stop_source;
     bool is_loading{false};
+    bool routed_via_tor{false};
     bool ephemeral_tor_session{false}; // Excluded from SessionStore disk persistence when true
     std::string status_message;
 

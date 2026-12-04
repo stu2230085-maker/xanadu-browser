@@ -10,19 +10,15 @@ namespace xanadu::engine {
 namespace {
 
 bool is_onion_uri(const net::ParsedUri& uri) noexcept {
-    if (uri.host.size() < 6) return false;
-    std::string low = uri.host;
-    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return low == "onion" || low.ends_with(".onion");
+    return privacy::is_onion_host(uri.host);
 }
 
 } // namespace
 
 Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
     : db_path_(std::move(db_path)),
-      buffer_store_(std::make_shared<core::BufferStore>()) {
+      buffer_store_(std::make_shared<core::BufferStore>()),
+      privacy_manager_(std::make_shared<privacy::PrivacyManager>()) {
 
     if (auto db_res = core::LinkStore::open(db_path_); db_res.is_ok()) {
         link_store_ = std::make_unique<core::LinkStore>(std::move(db_res.value()));
@@ -36,7 +32,8 @@ Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
         session_store_ = std::make_unique<SessionStore>(std::move(mem_ses.value()));
     }
 
-    fetch_pool_ = std::make_unique<net::AsyncFetchPool>(fetch_workers);
+    fetch_pool_ = std::make_unique<net::AsyncFetchPool>(
+        fetch_workers, net::FetchOptions{}, privacy_manager_);
 }
 
 Workspace::~Workspace() {
@@ -274,12 +271,14 @@ void Workspace::navigate_tab(
 
     tab.is_loading = true;
     tab.status_message = "Loading " + uri.canonical_str() + "...";
+    net::FetchOptions fetch_opts;
+    fetch_opts.isolation = privacy::IsolationContext{tab.tab_id, uri.host};
     fetch_pool_->enqueue(net::FetchRequest{
         tab.tab_id,
         tab.active_nav_seq,
         uri,
         tab.active_stop_source.get_token(),
-        std::nullopt
+        std::move(fetch_opts)
     });
 }
 
@@ -334,6 +333,10 @@ std::size_t Workspace::tick() {
         const auto& resp = comp.result.value();
         target_tab->current_uri = resp.final_uri;
         target_tab->address_input = resp.final_uri.canonical_str();
+        target_tab->routed_via_tor = resp.routed_via_tor;
+        target_tab->ephemeral_tor_session =
+            target_tab->ephemeral_tor_session || resp.routed_via_tor || is_onion_uri(resp.final_uri);
+
         auto ingested = protocols::ingest_response(resp, buffer_store_);
         if (ingested.is_err()) {
             target_tab->status_message = "Ingest error";
@@ -353,14 +356,50 @@ std::size_t Workspace::tick() {
             (void)link_store_->replace_document_outbound_links(out.document->id(), links);
         }
 
-        target_tab->status_message = "Loaded (" + out.detected_encoding + ")";
+        js::SandboxConfig js_cfg;
+        if (privacy_manager_ && privacy_manager_->should_quantize_js_timers(resp.routed_via_tor)) {
+            js_cfg.timer_granularity_ms = 100;
+        }
+
+        target_tab->status_message = std::string(resp.routed_via_tor ? "Loaded via Tor (" : "Loaded (") +
+                                     out.detected_encoding + ")";
         target_tab->attach_document(
             std::move(out.document),
             link_store_.get(),
             out.inline_scripts,
-            settings_.run_page_scripts);
+            settings_.run_page_scripts,
+            js_cfg);
     }
     return processed;
+}
+
+std::string Workspace::rotate_tor_circuits() {
+    if (!privacy_manager_) {
+        return "PrivacyManager not initialized";
+    }
+    auto res = privacy_manager_->rotate_identity();
+    if (res.is_ok()) {
+        return "Tor circuit rotated (NEWNYM sent, epoch " + std::to_string(res.value()) + ")";
+    }
+    return "Local isolation epoch rotated to " +
+           std::to_string(privacy_manager_->current_isolation_epoch()) +
+           " (ControlPort offline)";
+}
+
+privacy::TorBootstrapStatus Workspace::refresh_tor_status() {
+    if (!privacy_manager_) {
+        last_tor_status_ = {};
+        return last_tor_status_;
+    }
+    auto res = privacy_manager_->query_tor_status();
+    if (res.is_ok()) {
+        last_tor_status_ = std::move(res.value());
+    } else {
+        last_tor_status_ = {};
+        last_tor_status_.connected = false;
+        last_tor_status_.summary = "ControlPort offline";
+    }
+    return last_tor_status_;
 }
 
 bool Workspace::transclude_into_tab(
