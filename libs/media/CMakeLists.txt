@@ -41,3 +41,13 @@ xanadu_add_library(
     PRIVATE_DEPS
         xanadu_stb_image
 )
+
+xanadu_add_test(
+    NAME test_media
+    SOURCES
+        tests/test_media.cpp
+    DEPS
+        Xanadu::media
+        xanadu_test_support
+)
+
