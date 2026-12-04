@@ -1,9 +1,12 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <xanadu/privacy/privacy_manager.hpp>
 #include <xanadu/privacy/stream_isolation.hpp>
+#include <xanadu/privacy/tor_control_client.hpp>
 #include <xanadu/privacy/tor_policy.hpp>
 #include <xanadu/privacy/tracker_blocker.hpp>
+#include <xanadu/test_support/mock_tor_control_server.hpp>
 
 using namespace xanadu::privacy;
 
@@ -114,3 +117,98 @@ TEST_CASE("TrackerBlocker matches exact and subdomain suffixes without false pos
     blocker.set_enabled(false);
     CHECK_FALSE(blocker.is_blocked("doubleclick.net"));
 }
+
+TEST_CASE("TorControlClient authenticates via SAFECOOKIE, queries GETINFO, and sends NEWNYM") {
+    xanadu::test_support::MockTorControlServer server(/*tamper_server_hash=*/false);
+    REQUIRE(server.port() != 0);
+
+    TorControlConfig cfg;
+    cfg.host = "127.0.0.1";
+    cfg.port = server.port();
+    cfg.timeout_ms = 2000;
+
+    TorControlClient client(cfg);
+    auto conn = client.connect_and_authenticate();
+    REQUIRE(conn.is_ok());
+    CHECK(client.is_connected());
+    CHECK(server.auth_successes() == 1);
+
+    auto boot = client.get_bootstrap_status();
+    REQUIRE(boot.is_ok());
+    CHECK(boot.value().connected);
+    CHECK(boot.value().progress == 100);
+    CHECK(boot.value().tag == "done");
+    CHECK(boot.value().summary == "Done");
+
+    auto circuits = client.get_circuits();
+    REQUIRE(circuits.is_ok());
+    REQUIRE(circuits.value().size() == 2);
+    CHECK(circuits.value()[0].id == "1");
+    CHECK(circuits.value()[0].status == "BUILT");
+    CHECK(circuits.value()[1].id == "2");
+
+    auto newnym = client.signal_newnym(/*respect_cooldown=*/true);
+    REQUIRE(newnym.is_ok());
+    CHECK(server.newnym_count() == 1);
+    CHECK(client.seconds_until_newnym_ready() > 0);
+
+    // Calling again immediately with respect_cooldown=true must return RateLimited.
+    auto limited = client.signal_newnym(/*respect_cooldown=*/true);
+    REQUIRE(limited.is_err());
+    CHECK(limited.error() == TorControlError::RateLimited);
+}
+
+TEST_CASE("TorControlClient rejects tampered SAFECOOKIE SERVERHASH without sending AUTHENTICATE") {
+    xanadu::test_support::MockTorControlServer mitm_server(/*tamper_server_hash=*/true);
+    REQUIRE(mitm_server.port() != 0);
+
+    TorControlConfig cfg;
+    cfg.host = "127.0.0.1";
+    cfg.port = mitm_server.port();
+    cfg.timeout_ms = 2000;
+
+    TorControlClient client(cfg);
+    auto conn = client.connect_and_authenticate();
+    REQUIRE(conn.is_err());
+    CHECK(conn.error() == TorControlError::ServerHashMismatch);
+    CHECK_FALSE(client.is_connected());
+    // Client aborted before sending AUTHENTICATE, preventing cookie oracle leakage.
+    CHECK(mitm_server.auth_attempts() == 0);
+}
+
+TEST_CASE("PrivacyManager coordinates tracker blocking, stream isolation, and NEWNYM rotation") {
+    xanadu::test_support::MockTorControlServer server(/*tamper_server_hash=*/false);
+    REQUIRE(server.port() != 0);
+
+    TorPolicyConfig policy_cfg;
+    policy_cfg.mode = RoutingMode::AutoOnion;
+    TorControlConfig control_cfg;
+    control_cfg.host = "127.0.0.1";
+    control_cfg.port = server.port();
+
+    PrivacyManager mgr(policy_cfg, control_cfg, true);
+
+    const auto blocked = mgr.evaluate_request("https", "stats.doubleclick.net", {1, "example.com"});
+    CHECK(blocked.action == RouteAction::BlockTracker);
+
+    const auto onion1 = mgr.evaluate_request(
+        "http", "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion", {1, "ddg.onion"});
+    CHECK(onion1.action == RouteAction::ProxySocks5h);
+    CHECK(onion1.isolation_epoch == 1);
+
+    auto rotated = mgr.rotate_identity();
+    REQUIRE(rotated.is_ok());
+    CHECK(rotated.value() == 2);
+    CHECK(server.newnym_count() == 1);
+
+    const auto onion2 = mgr.evaluate_request(
+        "http", "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion", {1, "ddg.onion"});
+    CHECK(onion2.isolation_epoch == 2);
+    CHECK(onion2.socks_password != onion1.socks_password);
+
+    const auto st = mgr.stats();
+    CHECK(st.trackers_blocked == 1);
+    CHECK(st.requests_tor == 2);
+    CHECK(st.newnym_rotations == 1);
+}
+

@@ -25,4 +25,5 @@ xanadu_add_test(
         tests/test_privacy.cpp
     DEPS
         Xanadu::privacy
+        xanadu_test_support
 )
