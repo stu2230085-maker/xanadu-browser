@@ -162,6 +162,22 @@ CREATE INDEX IF NOT EXISTS idx_img_trans_source ON image_transclusions(source_do
 CREATE INDEX IF NOT EXISTS idx_img_trans_origin ON image_transclusions(origin_doc_id);
 )SQL";
 
+// v4 -> v5: Phase 3D Time-Travel document snapshots (deduplicated by canonical_uri + doc_id)
+constexpr const char* kMigrateV5SnapshotsSql = R"SQL(
+CREATE TABLE IF NOT EXISTS document_snapshots (
+    snapshot_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    canonical_uri  TEXT    NOT NULL,
+    doc_id         TEXT    NOT NULL,
+    title          TEXT    NOT NULL,
+    origin_kind    INTEGER NOT NULL,
+    content_utf8   TEXT    NOT NULL,
+    captured_at_ms INTEGER NOT NULL,
+    UNIQUE(canonical_uri, doc_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshots_uri_time ON document_snapshots(canonical_uri, captured_at_ms DESC);
+)SQL";
+
 bool set_user_version(sqlite3* db, int version) noexcept {
     const std::string sql = "PRAGMA user_version = " + std::to_string(version) + ";";
     return exec_sql(db, sql.c_str());
@@ -265,6 +281,13 @@ Result<int, CoreError> SchemaMigrator::migrate(sqlite3* db) {
             return rollback();
         }
         ver = 4;
+    }
+
+    if (ver < 5) {
+        if (!exec_sql(db, kMigrateV5SnapshotsSql) || !set_user_version(db, 5)) {
+            return rollback();
+        }
+        ver = 5;
     }
 
     if (!exec_sql(db, "COMMIT;")) {
