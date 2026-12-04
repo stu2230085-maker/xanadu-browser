@@ -10,3 +10,12 @@ xanadu_add_library(
     PRIVATE_DEPS
         ${XANADU_SQLITE3_TARGET}
 )
+
+xanadu_add_test(
+    NAME test_versioning
+    SOURCES
+        tests/test_versioning.cpp
+    DEPS
+        Xanadu::versioning
+)
+
