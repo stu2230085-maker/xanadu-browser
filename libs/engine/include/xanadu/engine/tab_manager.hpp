@@ -42,6 +42,7 @@ struct TabState {
 
     layout::PaneViewportGeometry viewport_geom;
     std::optional<float> pending_scroll_target_y;
+    std::optional<core::LogicalRange> pending_highlight_range;
 
     std::optional<std::uint32_t> selection_anchor;
     std::optional<core::LogicalRange> selection_range;

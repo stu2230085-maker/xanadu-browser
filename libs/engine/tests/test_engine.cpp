@@ -150,3 +150,30 @@ TEST_CASE("Workspace integrates PrivacyManager, Tor routing mode, and NEWNYM epo
     CHECK(msg.find("epoch") != std::string::npos);
 }
 
+TEST_CASE("Workspace indexes ingested fixtures and serves xanadu://search?q=... with span jump") {
+    net::CurlGlobalGuard curl_guard;
+    const std::string html_uri = fixture_file_uri("wiki_article.html");
+
+    engine::Workspace ws(":memory:", 2);
+    ws.init_default_workspace();
+    ws.navigate_tab(0, 0, html_uri, true);
+    pump_until_loaded(ws, 0, 0);
+    REQUIRE_FALSE(ws.panes()[0].tabs()[0].is_loading);
+
+    const auto hits = ws.search_documents("トランスクルージョン");
+    REQUIRE(hits.size() >= 1);
+    CHECK(hits[0].canonical_uri == html_uri);
+
+    // Navigate to xanadu://search?q=... and verify generated search results document
+    ws.navigate_tab(1, 0, "xanadu://search?q=トランスクルージョン", true);
+    REQUIRE(ws.panes()[1].tabs()[0].document != nullptr);
+    CHECK(ws.panes()[1].tabs()[0].document->text_all().find(html_uri) != std::string::npos);
+
+    // Jump directly to hit and verify pending_highlight_range sets selection_range
+    ws.open_search_hit(1, hits[0]);
+    pump_until_loaded(ws, 1, 0);
+    REQUIRE(ws.panes()[1].tabs()[0].selection_range.has_value());
+    CHECK(ws.panes()[1].tabs()[0].selection_range->start_byte == hits[0].matched_span.byte_offset);
+}
+
+
