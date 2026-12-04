@@ -2,6 +2,7 @@
 
 #include <xanadu/foundation/result.hpp>
 #include <xanadu/net/uri.hpp>
+#include <xanadu/privacy/privacy_manager.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +21,10 @@ struct FetchOptions {
     std::uint32_t connect_timeout_ms{10'000};
     std::uint32_t total_timeout_ms{30'000};
     bool reject_binary_content{true};
+    int max_redirects{5};
     std::string user_agent{"xanadu-browser/0.1 (+https://github.com/stu2230085-maker/xanadu-browser)"};
+    std::string referer;
+    privacy::IsolationContext isolation{};
 };
 
 struct FetchResponse {
@@ -30,6 +34,8 @@ struct FetchResponse {
     std::string header_charset; // Extracted from Content-Type charset=..., if present
     std::vector<std::uint8_t> raw_bytes;
     bool is_valid_utf8{false};
+    bool routed_via_tor{false};
+    std::uint64_t tor_isolation_epoch{0};
 };
 
 enum class NetErrorKind : std::uint8_t {
@@ -43,6 +49,11 @@ enum class NetErrorKind : std::uint8_t {
     FileNotFound,
     LocalXanaduNotFound,
     HttpError,
+    TorProxyUnavailable,
+    OnionRequiresTor,
+    TrackerBlocked,
+    CrossBoundaryRedirectBlocked,
+    InsecureDowngradeBlocked,
     InternalError
 };
 
@@ -65,7 +76,9 @@ class Fetcher {
 public:
     using LocalXanaduLoader = std::function<Result<FetchResponse, NetError>(const ParsedUri&)>;
 
-    explicit Fetcher(FetchOptions defaults = {});
+    explicit Fetcher(
+        FetchOptions defaults = {},
+        std::shared_ptr<privacy::PrivacyManager> privacy_mgr = nullptr);
     ~Fetcher();
     Fetcher(Fetcher&&) noexcept;
     Fetcher& operator=(Fetcher&&) noexcept;
@@ -74,6 +87,7 @@ public:
     Fetcher& operator=(const Fetcher&) = delete;
 
     void set_xanadu_loader(LocalXanaduLoader loader);
+    void set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr);
 
     [[nodiscard]] Result<FetchResponse, NetError> fetch(
         const ParsedUri& uri,
