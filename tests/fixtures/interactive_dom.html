@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Interactive DOM Fixture</title></head>
+<body>
+  <h1 id="heading">Original Heading</h1>
+  <p id="status" class="banner">Ready</p>
+  <div id="container"><span id="child">Inner Child</span></div>
+  <script>
+    const h = document.getElementById("heading");
+    h.addEventListener("click", function(ev) {
+      document.querySelector(".banner").textContent = "Clicked!";
+      console.log("handled:" + ev.type);
+    });
+  </script>
+</body>
+</html>
