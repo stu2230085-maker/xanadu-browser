@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xanadu/foundation/result.hpp>
+#include <xanadu/net/tofu_store.hpp>
 #include <xanadu/net/uri.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
 
@@ -25,13 +26,15 @@ struct FetchOptions {
     std::string user_agent{"xanadu-browser/0.1 (+https://github.com/stu2230085-maker/xanadu-browser)"};
     std::string referer;
     privacy::IsolationContext isolation{};
+    bool user_opted_in_tor_persistence{false};
 };
 
 struct FetchResponse {
     ParsedUri final_uri;
     int status_code{200};
-    std::string mime_type;      // Lowercased, e.g. "text/html", "text/gopher-menu", "text/plain"
+    std::string mime_type;      // Lowercased, e.g. "text/html", "text/gopher-menu", "text/gemini", "text/plain"
     std::string header_charset; // Extracted from Content-Type charset=..., if present
+    std::string gemini_meta;    // Gemini status 10/11 prompt or raw meta header
     std::vector<std::uint8_t> raw_bytes;
     bool is_valid_utf8{false};
     bool routed_via_tor{false};
@@ -54,6 +57,9 @@ enum class NetErrorKind : std::uint8_t {
     TrackerBlocked,
     CrossBoundaryRedirectBlocked,
     InsecureDowngradeBlocked,
+    GeminiTofuMismatch,
+    GeminiClientCertRequired,
+    GeminiProtocolError,
     InternalError
 };
 
@@ -61,6 +67,7 @@ struct NetError {
     NetErrorKind kind{NetErrorKind::InternalError};
     std::string message;
     int os_or_curl_code{0};
+    std::optional<TofuCheckResult> tofu_mismatch;
 };
 
 // Process-wide RAII guard for libcurl initialization. Construct once on the main thread before spawning workers.
@@ -78,7 +85,8 @@ public:
 
     explicit Fetcher(
         FetchOptions defaults = {},
-        std::shared_ptr<privacy::PrivacyManager> privacy_mgr = nullptr);
+        std::shared_ptr<privacy::PrivacyManager> privacy_mgr = nullptr,
+        std::shared_ptr<TofuCertStore> tofu_store = nullptr);
     ~Fetcher();
     Fetcher(Fetcher&&) noexcept;
     Fetcher& operator=(Fetcher&&) noexcept;
@@ -88,6 +96,7 @@ public:
 
     void set_xanadu_loader(LocalXanaduLoader loader);
     void set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr);
+    void set_tofu_store(std::shared_ptr<TofuCertStore> tofu_store);
 
     [[nodiscard]] Result<FetchResponse, NetError> fetch(
         const ParsedUri& uri,

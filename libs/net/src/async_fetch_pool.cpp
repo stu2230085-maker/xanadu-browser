@@ -12,6 +12,7 @@ struct AsyncFetchPool::Impl {
     FetchOptions default_opts;
     std::mutex privacy_mutex;
     std::shared_ptr<privacy::PrivacyManager> privacy_mgr;
+    std::shared_ptr<TofuCertStore> tofu_store;
 
     std::mutex queue_mutex;
     std::condition_variable queue_cv;
@@ -27,8 +28,9 @@ struct AsyncFetchPool::Impl {
     Impl(
         std::size_t worker_count,
         FetchOptions opts,
-        std::shared_ptr<privacy::PrivacyManager> pm)
-        : default_opts(std::move(opts)), privacy_mgr(std::move(pm)) {
+        std::shared_ptr<privacy::PrivacyManager> pm,
+        std::shared_ptr<TofuCertStore> tofu)
+        : default_opts(std::move(opts)), privacy_mgr(std::move(pm)), tofu_store(std::move(tofu)) {
         const std::size_t count = std::max<std::size_t>(1, worker_count);
         workers.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -75,6 +77,7 @@ struct AsyncFetchPool::Impl {
             {
                 std::lock_guard<std::mutex> lock(privacy_mutex);
                 local_fetcher.set_privacy_manager(privacy_mgr);
+                local_fetcher.set_tofu_store(tofu_store);
             }
 
             auto res = local_fetcher.fetch(req.uri, req.stop_token, req.override_opts);
@@ -94,14 +97,21 @@ struct AsyncFetchPool::Impl {
 AsyncFetchPool::AsyncFetchPool(
     std::size_t worker_count,
     FetchOptions default_opts,
-    std::shared_ptr<privacy::PrivacyManager> privacy_mgr)
-    : impl_(std::make_unique<Impl>(worker_count, std::move(default_opts), std::move(privacy_mgr))) {}
+    std::shared_ptr<privacy::PrivacyManager> privacy_mgr,
+    std::shared_ptr<TofuCertStore> tofu_store)
+    : impl_(std::make_unique<Impl>(
+          worker_count, std::move(default_opts), std::move(privacy_mgr), std::move(tofu_store))) {}
 
 AsyncFetchPool::~AsyncFetchPool() = default;
 
 void AsyncFetchPool::set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr) {
     std::lock_guard<std::mutex> lock(impl_->privacy_mutex);
     impl_->privacy_mgr = std::move(privacy_mgr);
+}
+
+void AsyncFetchPool::set_tofu_store(std::shared_ptr<TofuCertStore> tofu_store) {
+    std::lock_guard<std::mutex> lock(impl_->privacy_mutex);
+    impl_->tofu_store = std::move(tofu_store);
 }
 
 void AsyncFetchPool::enqueue(FetchRequest request) {

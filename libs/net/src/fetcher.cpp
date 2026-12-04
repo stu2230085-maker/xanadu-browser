@@ -1,4 +1,5 @@
 #include <xanadu/net/fetcher.hpp>
+#include <xanadu/net/gemini_transport.hpp>
 
 #include <curl/curl.h>
 
@@ -163,11 +164,15 @@ struct Fetcher::Impl {
     FetchOptions defaults;
     LocalXanaduLoader xanadu_loader;
     std::shared_ptr<privacy::PrivacyManager> privacy_mgr;
+    std::shared_ptr<TofuCertStore> tofu_store;
     CURL* curl_handle{nullptr};
     std::uint64_t last_isolation_epoch{0};
 
-    Impl(FetchOptions opts, std::shared_ptr<privacy::PrivacyManager> pm)
-        : defaults(std::move(opts)), privacy_mgr(std::move(pm)) {
+    Impl(
+        FetchOptions opts,
+        std::shared_ptr<privacy::PrivacyManager> pm,
+        std::shared_ptr<TofuCertStore> tofu)
+        : defaults(std::move(opts)), privacy_mgr(std::move(pm)), tofu_store(std::move(tofu)) {
         curl_handle = curl_easy_init();
     }
 
@@ -185,8 +190,11 @@ struct Fetcher::Impl {
     }
 };
 
-Fetcher::Fetcher(FetchOptions defaults, std::shared_ptr<privacy::PrivacyManager> privacy_mgr)
-    : impl_(std::make_unique<Impl>(std::move(defaults), std::move(privacy_mgr))) {}
+Fetcher::Fetcher(
+    FetchOptions defaults,
+    std::shared_ptr<privacy::PrivacyManager> privacy_mgr,
+    std::shared_ptr<TofuCertStore> tofu_store)
+    : impl_(std::make_unique<Impl>(std::move(defaults), std::move(privacy_mgr), std::move(tofu_store))) {}
 
 Fetcher::~Fetcher() = default;
 Fetcher::Fetcher(Fetcher&&) noexcept = default;
@@ -198,6 +206,10 @@ void Fetcher::set_xanadu_loader(LocalXanaduLoader loader) {
 
 void Fetcher::set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr) {
     impl_->privacy_mgr = std::move(privacy_mgr);
+}
+
+void Fetcher::set_tofu_store(std::shared_ptr<TofuCertStore> tofu_store) {
+    impl_->tofu_store = std::move(tofu_store);
 }
 
 bool Fetcher::is_valid_utf8_bytes(const std::vector<std::uint8_t>& bytes) noexcept {
@@ -335,6 +347,12 @@ Result<FetchResponse, NetError> Fetcher::fetch(
         }
         resp.is_valid_utf8 = is_valid_utf8_bytes(resp.raw_bytes);
         return resp;
+    }
+
+    // 2.5. Gemini protocol (TLS + TOFU + Tor socks5h://)
+    if (uri.scheme == Scheme::Gemini) {
+        GeminiClient gemini(impl_->privacy_mgr, impl_->tofu_store);
+        return gemini.fetch(uri, opts, stop_token);
     }
 
     // 3. Network schemes (https, http, gopher, gophers) via libcurl with manual redirect validation

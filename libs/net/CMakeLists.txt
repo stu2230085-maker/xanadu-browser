@@ -4,6 +4,7 @@ xanadu_add_library(
     SOURCES
         src/uri.cpp
         src/tofu_store.cpp
+        src/gemini_client.cpp
         src/fetcher.cpp
         src/async_fetch_pool.cpp
     PUBLIC_DEPS
