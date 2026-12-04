@@ -7,6 +7,7 @@ xanadu_add_library(
         src/async_fetch_pool.cpp
     PUBLIC_DEPS
         Xanadu::foundation
+        Xanadu::privacy
         Threads::Threads
     PRIVATE_DEPS
         CURL::libcurl
@@ -19,4 +20,13 @@ xanadu_add_test(
     DEPS
         Xanadu::net
     WITH_FIXTURES
+)
+
+xanadu_add_test(
+    NAME test_net_tor
+    SOURCES
+        tests/test_net_tor.cpp
+    DEPS
+        Xanadu::net
+        xanadu_test_support
 )

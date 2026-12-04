@@ -124,3 +124,29 @@ TEST_CASE("CommandBus registers, filters, and executes commands") {
     CHECK(fired == 10);
     CHECK_FALSE(bus.execute("nonexistent.cmd"));
 }
+
+TEST_CASE("Workspace integrates PrivacyManager, Tor routing mode, and NEWNYM epoch rotation") {
+    net::CurlGlobalGuard curl_guard;
+    engine::Workspace ws(":memory:", 1);
+    ws.init_default_workspace();
+
+    REQUIRE(ws.privacy_manager() != nullptr);
+    CHECK(ws.privacy_manager()->routing_mode() == privacy::RoutingMode::AutoOnion);
+    CHECK(ws.privacy_manager()->current_isolation_epoch() == 1);
+
+    // Switching to TorOnly enables JS timer quantization globally
+    ws.privacy_manager()->set_routing_mode(privacy::RoutingMode::TorOnly);
+    CHECK(ws.privacy_manager()->should_quantize_js_timers(false));
+
+    // Point ControlPort to an unreachable port so rotate_tor_circuits falls back cleanly to local epoch bump
+    privacy::TorControlConfig offline_ctrl;
+    offline_ctrl.host = "127.0.0.1";
+    offline_ctrl.port = 1;
+    offline_ctrl.timeout_ms = 200;
+    ws.privacy_manager()->set_control_config(offline_ctrl);
+
+    const std::string msg = ws.rotate_tor_circuits();
+    CHECK(ws.privacy_manager()->current_isolation_epoch() == 2);
+    CHECK(msg.find("epoch") != std::string::npos);
+}
+

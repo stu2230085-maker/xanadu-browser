@@ -6,16 +6,72 @@ namespace xanadu::ui {
 
 void InspectorPanel::render(
     bool& open,
-    const engine::TabState* active_tab,
-    const core::LinkStore& link_store,
-    engine::WorkspaceSettings& settings,
+    engine::Workspace& workspace,
     const NavigateCallback& on_open_uri) const {
 
     if (!open) return;
 
-    ImGui::BeginChild("##InspectorPanel", ImVec2(280.0f, 0.0f), ImGuiChildFlags_Borders);
+    const auto* active_tab = workspace.active_tab();
+    auto* link_store = workspace.link_store();
+    auto& settings = workspace.settings();
+    const auto& pm = workspace.privacy_manager();
+
+    ImGui::BeginChild("##InspectorPanel", ImVec2(292.0f, 0.0f), ImGuiChildFlags_Borders);
     ImGui::TextUnformatted("Xanadu Inspector");
     ImGui::Separator();
+
+    if (pm != nullptr && ImGui::CollapsingHeader("Tor & Privacy", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const char* modes[] = {"Direct (.onion Fail-Closed)", "AutoOnion (Default)", "TorOnly (All Traffic)"};
+        int mode_idx = static_cast<int>(pm->routing_mode());
+        if (ImGui::Combo("Routing", &mode_idx, modes, 3)) {
+            pm->set_routing_mode(static_cast<privacy::RoutingMode>(mode_idx));
+        }
+
+        const auto cur_proxy = pm->tor_proxy();
+        ImGui::TextDisabled("Proxy: %s", cur_proxy ? cur_proxy->canonical_url().c_str() : "(none)");
+        if (ImGui::SmallButton("Daemon :9050")) {
+            if (auto ep = privacy::Socks5hEndpoint::parse("socks5h://127.0.0.1:9050"); ep.is_ok()) {
+                pm->set_tor_proxy(ep.value());
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Browser :9150")) {
+            if (auto ep = privacy::Socks5hEndpoint::parse("socks5h://127.0.0.1:9150"); ep.is_ok()) {
+                pm->set_tor_proxy(ep.value());
+            }
+        }
+
+        bool block_trackers = pm->tracker_blocking_enabled();
+        if (ImGui::Checkbox("Block Trackers", &block_trackers)) {
+            pm->set_tracker_blocking_enabled(block_trackers);
+        }
+        ImGui::Checkbox("Persist Tor History", &settings.persist_tor_history);
+
+        if (ImGui::Button("New Circuit (NEWNYM)")) {
+            const std::string msg = workspace.rotate_tor_circuits();
+            if (auto* tab = workspace.active_tab(); tab != nullptr) {
+                tab->status_message = msg;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Check Tor")) {
+            (void)workspace.refresh_tor_status();
+        }
+
+        const auto& tor_st = workspace.last_tor_status();
+        if (tor_st.connected) {
+            ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.55f, 1.0f),
+                "ControlPort: %d%% (%s)", tor_st.progress, tor_st.summary.c_str());
+        } else if (!tor_st.summary.empty()) {
+            ImGui::TextDisabled("ControlPort: %s", tor_st.summary.c_str());
+        }
+
+        const auto st = pm->stats();
+        ImGui::TextDisabled("Epoch: %llu | Tor: %llu | Blocked: %llu",
+            static_cast<unsigned long long>(pm->current_isolation_epoch()),
+            static_cast<unsigned long long>(st.requests_tor),
+            static_cast<unsigned long long>(st.trackers_blocked));
+    }
 
     if (ImGui::CollapsingHeader("Annotation Layers", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("Original Markup", &settings.show_original_layer);
@@ -43,9 +99,9 @@ void InspectorPanel::render(
         }
     }
 
-    if (ImGui::CollapsingHeader("Backlinks", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (link_store != nullptr && ImGui::CollapsingHeader("Backlinks", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (active_tab != nullptr && active_tab->document != nullptr) {
-            auto bl_res = link_store.get_backlinks(active_tab->document->id());
+            auto bl_res = link_store->get_backlinks(active_tab->document->id());
             if (bl_res.is_ok() && !bl_res.value().empty()) {
                 for (const auto& rec : bl_res.value()) {
                     const char* badge = (rec.type == core::LinkType::Transclusion) ? "[TRANS]" : "[LINK]";
@@ -65,8 +121,8 @@ void InspectorPanel::render(
         }
     }
 
-    if (ImGui::CollapsingHeader("Local xanadu:// Notes", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (auto notes = link_store.list_xanadu_documents(); notes.is_ok() && !notes.value().empty()) {
+    if (link_store != nullptr && ImGui::CollapsingHeader("Local xanadu:// Notes", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (auto notes = link_store->list_xanadu_documents(); notes.is_ok() && !notes.value().empty()) {
             for (const auto& uri : notes.value()) {
                 if (ImGui::Selectable(uri.c_str()) && on_open_uri) {
                     on_open_uri(uri);

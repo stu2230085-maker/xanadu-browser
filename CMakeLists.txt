@@ -71,7 +71,11 @@ endif()
 # Modular Headless Libraries (strict upward DAG order)
 # ---------------------------------------------------------------------------
 add_subdirectory(libs/foundation) # Rank 10
+if(XANADU_BUILD_TESTS)
+    add_subdirectory(tests/support)
+endif()
 add_subdirectory(libs/core)       # Rank 20
+add_subdirectory(libs/privacy)    # Rank 25
 add_subdirectory(libs/net)        # Rank 30
 add_subdirectory(libs/protocols)  # Rank 40
 add_subdirectory(libs/layout)     # Rank 40

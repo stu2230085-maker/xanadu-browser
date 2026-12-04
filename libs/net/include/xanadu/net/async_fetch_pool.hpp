@@ -27,11 +27,16 @@ struct FetchCompletion {
 // Thread-pool owning thread-local Fetcher instances so UI/main thread never blocks on network I/O.
 class AsyncFetchPool {
 public:
-    explicit AsyncFetchPool(std::size_t worker_count = 2, FetchOptions default_opts = {});
+    explicit AsyncFetchPool(
+        std::size_t worker_count = 2,
+        FetchOptions default_opts = {},
+        std::shared_ptr<privacy::PrivacyManager> privacy_mgr = nullptr);
     ~AsyncFetchPool();
 
     AsyncFetchPool(const AsyncFetchPool&) = delete;
     AsyncFetchPool& operator=(const AsyncFetchPool&) = delete;
+
+    void set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr);
 
     void enqueue(FetchRequest request);
 

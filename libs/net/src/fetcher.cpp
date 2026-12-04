@@ -135,6 +135,10 @@ int curl_xferinfo_callback(void* clientp, curl_off_t, curl_off_t, curl_off_t, cu
     return state->stop_token.stop_requested() ? 1 : 0;
 }
 
+bool is_redirect_status(int code) noexcept {
+    return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+}
+
 } // namespace
 
 CurlGlobalGuard::CurlGlobalGuard() {
@@ -158,9 +162,12 @@ CurlGlobalGuard::~CurlGlobalGuard() {
 struct Fetcher::Impl {
     FetchOptions defaults;
     LocalXanaduLoader xanadu_loader;
+    std::shared_ptr<privacy::PrivacyManager> privacy_mgr;
     CURL* curl_handle{nullptr};
+    std::uint64_t last_isolation_epoch{0};
 
-    explicit Impl(FetchOptions opts) : defaults(std::move(opts)) {
+    Impl(FetchOptions opts, std::shared_ptr<privacy::PrivacyManager> pm)
+        : defaults(std::move(opts)), privacy_mgr(std::move(pm)) {
         curl_handle = curl_easy_init();
     }
 
@@ -169,10 +176,17 @@ struct Fetcher::Impl {
             curl_easy_cleanup(curl_handle);
         }
     }
+
+    void recreate_curl_handle() {
+        if (curl_handle != nullptr) {
+            curl_easy_cleanup(curl_handle);
+        }
+        curl_handle = curl_easy_init();
+    }
 };
 
-Fetcher::Fetcher(FetchOptions defaults)
-    : impl_(std::make_unique<Impl>(std::move(defaults))) {}
+Fetcher::Fetcher(FetchOptions defaults, std::shared_ptr<privacy::PrivacyManager> privacy_mgr)
+    : impl_(std::make_unique<Impl>(std::move(defaults), std::move(privacy_mgr))) {}
 
 Fetcher::~Fetcher() = default;
 Fetcher::Fetcher(Fetcher&&) noexcept = default;
@@ -180,6 +194,10 @@ Fetcher& Fetcher::operator=(Fetcher&&) noexcept = default;
 
 void Fetcher::set_xanadu_loader(LocalXanaduLoader loader) {
     impl_->xanadu_loader = std::move(loader);
+}
+
+void Fetcher::set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr) {
+    impl_->privacy_mgr = std::move(privacy_mgr);
 }
 
 bool Fetcher::is_valid_utf8_bytes(const std::vector<std::uint8_t>& bytes) noexcept {
@@ -319,107 +337,246 @@ Result<FetchResponse, NetError> Fetcher::fetch(
         return resp;
     }
 
-    // 3. Network schemes (https, http, gopher, gophers) via libcurl
+    // 3. Network schemes (https, http, gopher, gophers) via libcurl with manual redirect validation
     if (impl_->curl_handle == nullptr) {
         return make_err(NetError{NetErrorKind::InternalError, "Failed to initialize CURL handle", 0});
     }
 
-    CURL* curl = impl_->curl_handle;
-    curl_easy_reset(curl);
+    ParsedUri current_uri = uri;
+    std::string current_referer = opts.referer;
+    const int max_hops = std::max(0, opts.max_redirects);
 
-    const std::string url_str = uri.canonical_str(false);
-    FetchResponse resp;
-    resp.final_uri = uri;
+    for (int hop = 0; hop <= max_hops; ++hop) {
+        const std::string_view cur_scheme = scheme_name(current_uri.scheme);
 
-    CurlWriteState write_state;
-    write_state.buffer = &resp.raw_bytes;
-    write_state.max_bytes = opts.max_body_bytes;
-    write_state.reject_binary = opts.reject_binary_content;
-    write_state.stop_token = stop_token;
+        // Evaluate Tor/privacy routing policy for this hop.
+        privacy::RouteDecision decision;
+        if (impl_->privacy_mgr) {
+            privacy::IsolationContext iso_ctx = opts.isolation;
+            if (iso_ctx.first_party_domain.empty()) {
+                iso_ctx.first_party_domain = current_uri.host;
+            }
+            decision = impl_->privacy_mgr->evaluate_request(cur_scheme, current_uri.host, iso_ctx);
+        } else if (privacy::is_onion_host(current_uri.host)) {
+            // Hard Fail-Closed invariant: NEVER let a .onion hostname reach clearnet DNS even without PrivacyManager.
+            return make_err(NetError{
+                NetErrorKind::OnionRequiresTor,
+                "Fail-Closed: .onion host requires Tor socks5h:// proxy",
+                0});
+        }
 
-    curl_easy_setopt(curl, CURLOPT_URL, url_str.c_str());
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(opts.connect_timeout_ms));
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(opts.total_timeout_ms));
-    curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(opts.max_body_bytes));
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, opts.user_agent.c_str());
-    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // Enable automatic gzip/deflate decompression
+        if (decision.action == privacy::RouteAction::BlockTracker) {
+            return make_err(NetError{NetErrorKind::TrackerBlocked, decision.block_reason, 0});
+        }
+        if (decision.action == privacy::RouteAction::BlockFailClosed) {
+            const NetErrorKind kind = privacy::is_onion_host(current_uri.host)
+                ? NetErrorKind::OnionRequiresTor
+                : NetErrorKind::TorProxyUnavailable;
+            return make_err(NetError{kind, decision.block_reason, 0});
+        }
 
-    // Restrict allowed protocols to prevent SSRF via redirect to file://, dict://, etc.
+        const bool routed_via_tor = (decision.action == privacy::RouteAction::ProxySocks5h);
+        if (routed_via_tor) {
+            if (!decision.proxy.has_value()) {
+                return make_err(NetError{
+                    NetErrorKind::TorProxyUnavailable,
+                    "Fail-Closed: Tor proxy endpoint is not configured",
+                    0});
+            }
+            // If NEWNYM bumped the isolation epoch, destroy and recreate CURL* so keep-alive
+            // connections on old circuits are torn down immediately.
+            if (decision.isolation_epoch != impl_->last_isolation_epoch) {
+                impl_->recreate_curl_handle();
+                impl_->last_isolation_epoch = decision.isolation_epoch;
+                if (impl_->curl_handle == nullptr) {
+                    return make_err(NetError{
+                        NetErrorKind::InternalError, "Failed to recreate CURL handle after NEWNYM", 0});
+                }
+            }
+        }
+
+        CURL* curl = impl_->curl_handle;
+        curl_easy_reset(curl);
+
+        const std::string url_str = current_uri.canonical_str(false);
+        FetchResponse resp;
+        resp.final_uri = current_uri;
+        resp.routed_via_tor = routed_via_tor;
+        resp.tor_isolation_epoch = decision.isolation_epoch;
+
+        CurlWriteState write_state;
+        write_state.buffer = &resp.raw_bytes;
+        write_state.max_bytes = opts.max_body_bytes;
+        write_state.reject_binary = opts.reject_binary_content;
+        write_state.stop_token = stop_token;
+
+        curl_easy_setopt(curl, CURLOPT_URL, url_str.c_str());
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        // Disable libcurl automatic redirects so every hop is validated by TorPolicyEngine!
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(opts.connect_timeout_ms));
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(opts.total_timeout_ms));
+        curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(opts.max_body_bytes));
+        curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+
+        struct curl_slist* headers = nullptr;
+        if (decision.normalize_headers) {
+            const auto hardened = privacy::hardened_headers();
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, hardened.user_agent.c_str());
+            const std::string accept_lang = "Accept-Language: " + hardened.accept_language;
+            headers = curl_slist_append(headers, accept_lang.c_str());
+            if (hardened.disable_cookies) {
+                curl_easy_setopt(curl, CURLOPT_COOKIEFILE, nullptr);
+            }
+        } else {
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, opts.user_agent.c_str());
+        }
+
+        if (decision.strip_referer) {
+            headers = curl_slist_append(headers, "Referer:");
+        } else if (!current_referer.empty()) {
+            curl_easy_setopt(curl, CURLOPT_REFERER, current_referer.c_str());
+        }
+
+        if (headers != nullptr) {
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        }
+
+        std::string proxy_url;
+        if (routed_via_tor) {
+            proxy_url = decision.proxy->canonical_url();
+            // Enforce remote DNS resolution via SOCKS5_HOSTNAME (ATYP=0x03).
+            curl_easy_setopt(curl, CURLOPT_PROXY, proxy_url.c_str());
+            curl_easy_setopt(curl, CURLOPT_PROXYTYPE, CURLPROXY_SOCKS5_HOSTNAME);
+            curl_easy_setopt(curl, CURLOPT_PROXYUSERNAME, decision.socks_username.c_str());
+            curl_easy_setopt(curl, CURLOPT_PROXYPASSWORD, decision.socks_password.c_str());
+            curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 0L);
+        }
+
 #if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https,http,gopher,gophers");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https,http,gopher,gophers");
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https,http,gopher,gophers");
 #else
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS | CURLPROTO_HTTP | CURLPROTO_GOPHER | CURLPROTO_GOPHERS);
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS | CURLPROTO_HTTP | CURLPROTO_GOPHER | CURLPROTO_GOPHERS);
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS | CURLPROTO_HTTP | CURLPROTO_GOPHER | CURLPROTO_GOPHERS);
 #endif
 
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curl_write_callback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &write_state);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &curl_xferinfo_callback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &write_state);
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curl_write_callback);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &write_state);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &curl_xferinfo_callback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &write_state);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
-    const CURLcode rc = curl_easy_perform(curl);
-
-    if (write_state.stop_token.stop_requested() || rc == CURLE_ABORTED_BY_CALLBACK) {
-        return make_err(NetError{NetErrorKind::Cancelled, "Fetch cancelled", static_cast<int>(rc)});
-    }
-    if (write_state.size_exceeded || rc == CURLE_FILESIZE_EXCEEDED) {
-        return make_err(NetError{NetErrorKind::ResponseTooLarge, "Response exceeded max_body_bytes", static_cast<int>(rc)});
-    }
-    if (write_state.binary_detected) {
-        return make_err(NetError{NetErrorKind::UnsupportedBinaryContent, "Binary response content rejected", 0});
-    }
-    if (rc != CURLE_OK) {
-        NetErrorKind kind = NetErrorKind::ConnectionFailed;
-        if (rc == CURLE_OPERATION_TIMEDOUT) {
-            kind = NetErrorKind::Timeout;
-        } else if (rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION ||
-                   rc == CURLE_SSL_CERTPROBLEM || rc == CURLE_SSL_CACERT_BADFILE) {
-            kind = NetErrorKind::TlsError;
-        }
-        return make_err(NetError{kind, curl_easy_strerror(rc), static_cast<int>(rc)});
-    }
-
-    // Update final URI after redirects
-    char* effective_url = nullptr;
-    if (curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &effective_url) == CURLE_OK && effective_url != nullptr) {
-        if (auto parsed = parse_uri(effective_url); parsed.is_ok()) {
-            resp.final_uri = std::move(parsed.value());
-        }
-    }
-
-    if (resp.final_uri.scheme == Scheme::Https || resp.final_uri.scheme == Scheme::Http) {
-        long http_code = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-        resp.status_code = static_cast<int>(http_code);
-
-        char* content_type = nullptr;
-        if (curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type) == CURLE_OK && content_type != nullptr) {
-            parse_content_type(content_type, resp.mime_type, resp.header_charset);
-        } else {
-            resp.mime_type = "text/html";
+        const CURLcode rc = curl_easy_perform(curl);
+        if (headers != nullptr) {
+            curl_slist_free_all(headers);
+            headers = nullptr;
         }
 
-        if (opts.reject_binary_content && is_disallowed_binary_mime(resp.mime_type)) {
-            return make_err(NetError{NetErrorKind::UnsupportedBinaryContent, "Disallowed binary MIME: " + resp.mime_type, 0});
+        if (write_state.stop_token.stop_requested() || rc == CURLE_ABORTED_BY_CALLBACK) {
+            return make_err(NetError{NetErrorKind::Cancelled, "Fetch cancelled", static_cast<int>(rc)});
         }
-    } else if (resp.final_uri.scheme == Scheme::Gopher || resp.final_uri.scheme == Scheme::Gophers) {
-        resp.status_code = 200;
-        resp.mime_type = (resp.final_uri.gopher_type == GopherItemKind::TextFile)
-            ? "text/plain"
-            : "text/gopher-menu";
+        if (write_state.size_exceeded || rc == CURLE_FILESIZE_EXCEEDED) {
+            return make_err(NetError{NetErrorKind::ResponseTooLarge, "Response exceeded max_body_bytes", static_cast<int>(rc)});
+        }
+        if (write_state.binary_detected) {
+            return make_err(NetError{NetErrorKind::UnsupportedBinaryContent, "Binary response content rejected", 0});
+        }
+        if (rc != CURLE_OK) {
+            NetErrorKind kind = NetErrorKind::ConnectionFailed;
+            if (routed_via_tor && (rc == CURLE_COULDNT_CONNECT || rc == CURLE_COULDNT_RESOLVE_PROXY ||
+                                   rc == CURLE_PROXY || rc == CURLE_RECV_ERROR || rc == CURLE_GOT_NOTHING)) {
+                // Fail-Closed: NEVER fall back to clearnet when Tor SOCKS5h proxy is unreachable.
+                kind = NetErrorKind::TorProxyUnavailable;
+            } else if (rc == CURLE_OPERATION_TIMEDOUT) {
+                kind = NetErrorKind::Timeout;
+            } else if (rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION ||
+                       rc == CURLE_SSL_CERTPROBLEM || rc == CURLE_SSL_CACERT_BADFILE) {
+                kind = NetErrorKind::TlsError;
+            }
+            return make_err(NetError{kind, curl_easy_strerror(rc), static_cast<int>(rc)});
+        }
+
+        if (current_uri.scheme == Scheme::Https || current_uri.scheme == Scheme::Http) {
+            long http_code = 0;
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+            resp.status_code = static_cast<int>(http_code);
+
+            // Handle manual redirects with cross-boundary & downgrade guards
+            if (is_redirect_status(resp.status_code)) {
+                char* redirect_url = nullptr;
+                if (curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &redirect_url) == CURLE_OK &&
+                    redirect_url != nullptr && redirect_url[0] != '\0') {
+                    if (hop == max_hops) {
+                        return make_err(NetError{NetErrorKind::HttpError, "Too many redirects", resp.status_code});
+                    }
+                    auto next_uri_res = resolve_uri(current_uri, redirect_url);
+                    if (next_uri_res.is_err()) {
+                        return make_err(NetError{NetErrorKind::InvalidUri, "Invalid redirect target URI", 0});
+                    }
+                    const ParsedUri& next_uri = next_uri_res.value();
+                    const std::string_view next_scheme = scheme_name(next_uri.scheme);
+
+                    Result<std::monostate, privacy::PrivacyError> redir_check{std::monostate{}};
+                    if (impl_->privacy_mgr) {
+                        redir_check = impl_->privacy_mgr->validate_redirect(
+                            cur_scheme, current_uri.host, next_scheme, next_uri.host, routed_via_tor);
+                    } else {
+                        privacy::TorPolicyEngine default_policy;
+                        redir_check = default_policy.validate_redirect(
+                            cur_scheme, current_uri.host, next_scheme, next_uri.host, routed_via_tor);
+                    }
+
+                    if (redir_check.is_err()) {
+                        switch (redir_check.error()) {
+                            case privacy::PrivacyError::CrossBoundaryRedirectBlocked:
+                                return make_err(NetError{
+                                    NetErrorKind::CrossBoundaryRedirectBlocked,
+                                    "Blocked cross-boundary clearnet <-> .onion redirect",
+                                    resp.status_code});
+                            case privacy::PrivacyError::InsecureDowngradeBlocked:
+                                return make_err(NetError{
+                                    NetErrorKind::InsecureDowngradeBlocked,
+                                    "Blocked HTTPS -> HTTP downgrade under Tor",
+                                    resp.status_code});
+                            default:
+                                return make_err(NetError{
+                                    NetErrorKind::InvalidUri,
+                                    "Blocked disallowed redirect scheme",
+                                    resp.status_code});
+                        }
+                    }
+
+                    current_referer = decision.strip_referer ? std::string{} : current_uri.canonical_str(false);
+                    current_uri = next_uri;
+                    continue;
+                }
+            }
+
+            char* content_type = nullptr;
+            if (curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type) == CURLE_OK && content_type != nullptr) {
+                parse_content_type(content_type, resp.mime_type, resp.header_charset);
+            } else {
+                resp.mime_type = "text/html";
+            }
+
+            if (opts.reject_binary_content && is_disallowed_binary_mime(resp.mime_type)) {
+                return make_err(NetError{NetErrorKind::UnsupportedBinaryContent, "Disallowed binary MIME: " + resp.mime_type, 0});
+            }
+        } else if (current_uri.scheme == Scheme::Gopher || current_uri.scheme == Scheme::Gophers) {
+            resp.status_code = 200;
+            resp.mime_type = (current_uri.gopher_type == GopherItemKind::TextFile)
+                ? "text/plain"
+                : "text/gopher-menu";
+        }
+
+        if (opts.reject_binary_content && looks_like_binary(resp.raw_bytes)) {
+            return make_err(NetError{NetErrorKind::UnsupportedBinaryContent, "Binary response body rejected", 0});
+        }
+
+        resp.is_valid_utf8 = is_valid_utf8_bytes(resp.raw_bytes);
+        return resp;
     }
 
-    if (opts.reject_binary_content && looks_like_binary(resp.raw_bytes)) {
-        return make_err(NetError{NetErrorKind::UnsupportedBinaryContent, "Binary response body rejected", 0});
-    }
-
-    resp.is_valid_utf8 = is_valid_utf8_bytes(resp.raw_bytes);
-    return resp;
+    return make_err(NetError{NetErrorKind::HttpError, "Exceeded maximum redirects", 0});
 }
 
 } // namespace xanadu::net

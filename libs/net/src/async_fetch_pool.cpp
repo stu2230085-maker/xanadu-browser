@@ -10,6 +10,9 @@ namespace xanadu::net {
 
 struct AsyncFetchPool::Impl {
     FetchOptions default_opts;
+    std::mutex privacy_mutex;
+    std::shared_ptr<privacy::PrivacyManager> privacy_mgr;
+
     std::mutex queue_mutex;
     std::condition_variable queue_cv;
     std::deque<FetchRequest> pending;
@@ -21,8 +24,11 @@ struct AsyncFetchPool::Impl {
 
     std::vector<std::jthread> workers;
 
-    Impl(std::size_t worker_count, FetchOptions opts)
-        : default_opts(std::move(opts)) {
+    Impl(
+        std::size_t worker_count,
+        FetchOptions opts,
+        std::shared_ptr<privacy::PrivacyManager> pm)
+        : default_opts(std::move(opts)), privacy_mgr(std::move(pm)) {
         const std::size_t count = std::max<std::size_t>(1, worker_count);
         workers.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -66,6 +72,11 @@ struct AsyncFetchPool::Impl {
                 pending.pop_front();
             }
 
+            {
+                std::lock_guard<std::mutex> lock(privacy_mutex);
+                local_fetcher.set_privacy_manager(privacy_mgr);
+            }
+
             auto res = local_fetcher.fetch(req.uri, req.stop_token, req.override_opts);
             {
                 std::lock_guard<std::mutex> lock(completed_mutex);
@@ -80,10 +91,18 @@ struct AsyncFetchPool::Impl {
     }
 };
 
-AsyncFetchPool::AsyncFetchPool(std::size_t worker_count, FetchOptions default_opts)
-    : impl_(std::make_unique<Impl>(worker_count, std::move(default_opts))) {}
+AsyncFetchPool::AsyncFetchPool(
+    std::size_t worker_count,
+    FetchOptions default_opts,
+    std::shared_ptr<privacy::PrivacyManager> privacy_mgr)
+    : impl_(std::make_unique<Impl>(worker_count, std::move(default_opts), std::move(privacy_mgr))) {}
 
 AsyncFetchPool::~AsyncFetchPool() = default;
+
+void AsyncFetchPool::set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr) {
+    std::lock_guard<std::mutex> lock(impl_->privacy_mutex);
+    impl_->privacy_mgr = std::move(privacy_mgr);
+}
 
 void AsyncFetchPool::enqueue(FetchRequest request) {
     {

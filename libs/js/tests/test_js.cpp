@@ -171,3 +171,27 @@ TEST_CASE("window.xanadu extension API: getBacklinks, transclude, and annotate")
         CHECK(ok_after.return_value_or_error == "1");
     }
 }
+
+TEST_CASE("JsSandboxContext quantizes Date.now, new Date, and performance.now in privacy mode") {
+    js::SandboxConfig cfg;
+    cfg.timer_granularity_ms = 100;
+    js::JsSandboxContext rt(cfg);
+
+    const auto res = rt.eval_script(R"JS(
+        let allQuantized = true;
+        for (let i = 0; i < 20; ++i) {
+            const dNow = Date.now();
+            const dObj = new Date().getTime();
+            const pNow = performance.now();
+            if ((dNow % 100) !== 0 || (dObj % 100) !== 0 || (pNow % 100) !== 0) {
+                allQuantized = false;
+                break;
+            }
+        }
+        const explicitDate = new Date(1700000000123).getTime();
+        allQuantized && (explicitDate === 1700000000123) && (performance.timeOrigin % 100 === 0);
+    )JS");
+    REQUIRE(res.ok);
+    CHECK(res.return_value_or_error == "true");
+}
+

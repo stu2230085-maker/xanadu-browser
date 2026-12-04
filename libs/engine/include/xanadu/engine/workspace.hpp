@@ -7,6 +7,7 @@
 #include <xanadu/engine/tab_manager.hpp>
 #include <xanadu/layout/layout_engine.hpp>
 #include <xanadu/net/async_fetch_pool.hpp>
+#include <xanadu/privacy/privacy_manager.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -71,6 +72,16 @@ public:
     void open_or_create_xanadu_note(std::size_t pane_idx, std::size_t tab_idx, const std::string& canonical_uri);
     bool transclude_into_tab(std::size_t target_pane_idx, std::size_t target_tab_idx, const core::SpanRef& foreign_span);
 
+    // Tor / Privacy controls
+    [[nodiscard]] const std::shared_ptr<privacy::PrivacyManager>& privacy_manager() const noexcept {
+        return privacy_manager_;
+    }
+    std::string rotate_tor_circuits();
+    privacy::TorBootstrapStatus refresh_tor_status();
+    [[nodiscard]] const privacy::TorBootstrapStatus& last_tor_status() const noexcept {
+        return last_tor_status_;
+    }
+
     [[nodiscard]] core::LinkStore* link_store() noexcept { return link_store_.get(); }
     [[nodiscard]] const core::LinkStore* link_store() const noexcept { return link_store_.get(); }
     [[nodiscard]] const std::shared_ptr<core::BufferStore>& buffer_store() const noexcept { return buffer_store_; }
@@ -82,6 +93,7 @@ public:
 private:
     std::filesystem::path db_path_;
     std::shared_ptr<core::BufferStore> buffer_store_;
+    std::shared_ptr<privacy::PrivacyManager> privacy_manager_;
     std::unique_ptr<core::LinkStore> link_store_;
     std::unique_ptr<SessionStore> session_store_;
     std::unique_ptr<net::AsyncFetchPool> fetch_pool_;
@@ -89,6 +101,7 @@ private:
     layout::LayoutEngine layout_engine_;
     WorkspaceSettings settings_;
     CommandBus command_bus_;
+    privacy::TorBootstrapStatus last_tor_status_;
 
     std::vector<PaneModel> panes_;
     std::size_t active_pane_idx_{0};
