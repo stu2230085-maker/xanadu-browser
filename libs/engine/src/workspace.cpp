@@ -57,8 +57,14 @@ Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
         search_index_ = std::make_unique<search::SearchIndex>(std::move(mem_srch.value()));
     }
 
+    if (auto tofu_res = net::TofuCertStore::open(db_path_); tofu_res.is_ok()) {
+        tofu_store_ = std::make_shared<net::TofuCertStore>(std::move(tofu_res.value()));
+    } else if (auto mem_tofu = net::TofuCertStore::open(":memory:"); mem_tofu.is_ok()) {
+        tofu_store_ = std::make_shared<net::TofuCertStore>(std::move(mem_tofu.value()));
+    }
+
     fetch_pool_ = std::make_unique<net::AsyncFetchPool>(
-        fetch_workers, net::FetchOptions{}, privacy_manager_);
+        fetch_workers, net::FetchOptions{}, privacy_manager_, tofu_store_);
 }
 
 Workspace::~Workspace() {
@@ -301,9 +307,12 @@ void Workspace::navigate_tab(
     }
 
     tab.is_loading = true;
+    tab.pending_tofu_mismatch.reset();
+    tab.pending_gemini_input.reset();
     tab.status_message = "Loading " + uri.canonical_str() + "...";
     net::FetchOptions fetch_opts;
     fetch_opts.isolation = privacy::IsolationContext{tab.tab_id, uri.host};
+    fetch_opts.user_opted_in_tor_persistence = settings_.persist_tor_history;
     fetch_pool_->enqueue(net::FetchRequest{
         tab.tab_id,
         tab.active_nav_seq,
@@ -357,7 +366,11 @@ std::size_t Workspace::tick() {
         ++processed;
         target_tab->is_loading = false;
         if (comp.result.is_err()) {
-            target_tab->status_message = "Fetch error: " + comp.result.error().message;
+            const auto& err = comp.result.error();
+            if (err.kind == net::NetErrorKind::GeminiTofuMismatch && err.tofu_mismatch.has_value()) {
+                target_tab->pending_tofu_mismatch = err.tofu_mismatch;
+            }
+            target_tab->status_message = "Fetch error: " + err.message;
             continue;
         }
 
@@ -367,6 +380,14 @@ std::size_t Workspace::tick() {
         target_tab->routed_via_tor = resp.routed_via_tor;
         target_tab->ephemeral_tor_session =
             target_tab->ephemeral_tor_session || resp.routed_via_tor || is_onion_uri(resp.final_uri);
+
+        if (resp.mime_type == "application/x-gemini-input" &&
+            (resp.status_code == 10 || resp.status_code == 11)) {
+            target_tab->pending_gemini_input = std::make_pair(resp.status_code, resp.gemini_meta);
+            target_tab->gemini_input_buf.clear();
+            target_tab->status_message = "Gemini input requested";
+            continue;
+        }
 
         auto ingested = protocols::ingest_response(resp, buffer_store_);
         if (ingested.is_err()) {
@@ -527,7 +548,49 @@ void Workspace::open_search_hit(std::size_t pane_idx, const search::SearchHit& h
     }
 }
 
+void Workspace::approve_tofu_and_reload(std::size_t pane_idx, std::size_t tab_idx) {
+    if (pane_idx >= panes_.size() || tab_idx >= panes_[pane_idx].tabs().size()) return;
+    auto& tab = panes_[pane_idx].tabs()[tab_idx];
+    if (!tab.pending_tofu_mismatch.has_value() || !tofu_store_) return;
+
+    privacy::DocumentPrivacyContext ctx;
+    ctx.canonical_uri = tab.address_input;
+    ctx.host = tab.current_uri.host;
+    ctx.routed_via_tor = tab.routed_via_tor;
+    ctx.ephemeral_tor_session = tab.ephemeral_tor_session;
+    ctx.user_opted_in_tor_persistence = settings_.persist_tor_history;
+
+    (void)tofu_store_->trust_new_fingerprint(tab.pending_tofu_mismatch->observed, ctx);
+    tab.pending_tofu_mismatch.reset();
+    navigate_tab(pane_idx, tab_idx, tab.address_input, false);
+}
+
+void Workspace::submit_gemini_input(std::size_t pane_idx, std::size_t tab_idx, std::string_view input) {
+    if (pane_idx >= panes_.size() || tab_idx >= panes_[pane_idx].tabs().size()) return;
+    auto& tab = panes_[pane_idx].tabs()[tab_idx];
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string encoded;
+    encoded.reserve(input.size() * 2);
+    for (unsigned char c : input) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            encoded.push_back(static_cast<char>(c));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(kHex[(c >> 4) & 0xFU]);
+            encoded.push_back(kHex[c & 0xFU]);
+        }
+    }
+    net::ParsedUri next = tab.current_uri;
+    next.query = std::move(encoded);
+    tab.pending_gemini_input.reset();
+    navigate_tab(pane_idx, tab_idx, next.canonical_str(false), true);
+}
+
 std::string Workspace::rotate_tor_circuits() {
+    if (tofu_store_) {
+        tofu_store_->clear_ephemeral_pins();
+    }
     if (!privacy_manager_) {
         return "PrivacyManager not initialized";
     }
