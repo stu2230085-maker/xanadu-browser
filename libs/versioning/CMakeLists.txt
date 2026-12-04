@@ -3,6 +3,7 @@ xanadu_add_library(
     DAG_RANK 35
     SOURCES
         src/snapshot_store.cpp
+        src/diff_engine.cpp
     PUBLIC_DEPS
         Xanadu::core
         Xanadu::privacy
