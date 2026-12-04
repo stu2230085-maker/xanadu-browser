@@ -8,6 +8,7 @@
 #include <xanadu/layout/layout_engine.hpp>
 #include <xanadu/net/async_fetch_pool.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
+#include <xanadu/search/search_index.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -72,6 +73,14 @@ public:
     void open_or_create_xanadu_note(std::size_t pane_idx, std::size_t tab_idx, const std::string& canonical_uri);
     bool transclude_into_tab(std::size_t target_pane_idx, std::size_t target_tab_idx, const core::SpanRef& foreign_span);
 
+    // Cross-protocol FTS5 search (xanadu://search)
+    [[nodiscard]] search::SearchIndex* search_index() noexcept { return search_index_.get(); }
+    [[nodiscard]] const search::SearchIndex* search_index() const noexcept { return search_index_.get(); }
+    [[nodiscard]] std::vector<search::SearchHit> search_documents(
+        std::string_view query, std::size_t limit = 32) const;
+    void open_search_view(std::size_t pane_idx, std::size_t tab_idx, std::string_view query);
+    void open_search_hit(std::size_t pane_idx, const search::SearchHit& hit);
+
     // Tor / Privacy controls
     [[nodiscard]] const std::shared_ptr<privacy::PrivacyManager>& privacy_manager() const noexcept {
         return privacy_manager_;
@@ -91,11 +100,14 @@ public:
     [[nodiscard]] CommandBus& command_bus() noexcept { return command_bus_; }
 
 private:
+    void index_document_if_allowed(const TabState& tab);
+
     std::filesystem::path db_path_;
     std::shared_ptr<core::BufferStore> buffer_store_;
     std::shared_ptr<privacy::PrivacyManager> privacy_manager_;
     std::unique_ptr<core::LinkStore> link_store_;
     std::unique_ptr<SessionStore> session_store_;
+    std::unique_ptr<search::SearchIndex> search_index_;
     std::unique_ptr<net::AsyncFetchPool> fetch_pool_;
 
     layout::LayoutEngine layout_engine_;

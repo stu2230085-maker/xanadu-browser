@@ -13,6 +13,7 @@ xanadu_add_library(
         src/tor_control_client.cpp
         src/tor_process_manager.cpp
         src/privacy_manager.cpp
+        src/persistence_guard.cpp
     PUBLIC_DEPS
         Xanadu::foundation
     PRIVATE_DEPS

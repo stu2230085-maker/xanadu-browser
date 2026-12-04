@@ -13,6 +13,25 @@ bool is_onion_uri(const net::ParsedUri& uri) noexcept {
     return privacy::is_onion_host(uri.host);
 }
 
+std::string extract_query_param(std::string_view query, std::string_view key) {
+    while (!query.empty()) {
+        const auto amp = query.find('&');
+        const auto part = query.substr(0, amp);
+        if (const auto eq = part.find('='); eq != std::string_view::npos) {
+            if (part.substr(0, eq) == key) {
+                std::string raw(part.substr(eq + 1));
+                for (char& c : raw) {
+                    if (c == '+') c = ' ';
+                }
+                return net::percent_decode(raw);
+            }
+        }
+        if (amp == std::string_view::npos) break;
+        query.remove_prefix(amp + 1);
+    }
+    return {};
+}
+
 } // namespace
 
 Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
@@ -30,6 +49,12 @@ Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
         session_store_ = std::make_unique<SessionStore>(std::move(ses_res.value()));
     } else if (auto mem_ses = SessionStore::open(":memory:"); mem_ses.is_ok()) {
         session_store_ = std::make_unique<SessionStore>(std::move(mem_ses.value()));
+    }
+
+    if (auto srch_res = search::SearchIndex::open(db_path_); srch_res.is_ok()) {
+        search_index_ = std::make_unique<search::SearchIndex>(std::move(srch_res.value()));
+    } else if (auto mem_srch = search::SearchIndex::open(":memory:"); mem_srch.is_ok()) {
+        search_index_ = std::make_unique<search::SearchIndex>(std::move(mem_srch.value()));
     }
 
     fetch_pool_ = std::make_unique<net::AsyncFetchPool>(
@@ -233,6 +258,7 @@ void Workspace::open_or_create_xanadu_note(
         }
     }
     tab.attach_document(std::move(note), link_store_.get(), {}, false);
+    index_document_if_allowed(tab);
 }
 
 void Workspace::navigate_tab(
@@ -265,6 +291,11 @@ void Workspace::navigate_tab(
     }
 
     if (uri.scheme == net::Scheme::Xanadu) {
+        if (uri.host == "search") {
+            const std::string q = extract_query_param(uri.query, "q");
+            open_search_view(pane_idx, tab_idx, q);
+            return;
+        }
         open_or_create_xanadu_note(pane_idx, tab_idx, uri.canonical_str());
         return;
     }
@@ -369,8 +400,131 @@ std::size_t Workspace::tick() {
             out.inline_scripts,
             settings_.run_page_scripts,
             js_cfg);
+
+        if (target_tab->pending_highlight_range.has_value() && target_tab->document) {
+            const auto r = *target_tab->pending_highlight_range;
+            if (r.end_byte <= target_tab->document->byte_length() && !r.empty()) {
+                target_tab->selection_range = r;
+            }
+            target_tab->pending_highlight_range.reset();
+        }
+
+        index_document_if_allowed(*target_tab);
     }
     return processed;
+}
+
+void Workspace::index_document_if_allowed(const TabState& tab) {
+    if (!search_index_ || !tab.document) return;
+    if (tab.current_uri.scheme == net::Scheme::Xanadu && tab.current_uri.host == "search") {
+        return;
+    }
+    privacy::DocumentPrivacyContext ctx;
+    ctx.canonical_uri = tab.document->canonical_uri();
+    ctx.host = tab.current_uri.host;
+    ctx.routed_via_tor = tab.routed_via_tor;
+    ctx.ephemeral_tor_session = tab.ephemeral_tor_session;
+    ctx.user_opted_in_tor_persistence = settings_.persist_tor_history;
+    (void)search_index_->index_document(*tab.document, ctx);
+}
+
+std::vector<search::SearchHit> Workspace::search_documents(
+    std::string_view query, std::size_t limit) const {
+    if (!search_index_ || query.empty()) return {};
+    auto res = search_index_->search(search::SearchQuery{std::string(query), 0xFFFFFFFFU, limit});
+    if (res.is_err()) return {};
+    return std::move(res.value());
+}
+
+void Workspace::open_search_view(std::size_t pane_idx, std::size_t tab_idx, std::string_view query) {
+    if (pane_idx >= panes_.size() || tab_idx >= panes_[pane_idx].tabs().size()) return;
+    auto& tab = panes_[pane_idx].tabs()[tab_idx];
+    tab.is_loading = false;
+    tab.routed_via_tor = false;
+    tab.ephemeral_tor_session = false;
+
+    const auto hits = search_documents(query, 32);
+    std::string body = "Xanadu Full-Text Search (SQLite FTS5)\n";
+    if (query.empty()) {
+        body += "Enter xanadu://search?q=<keyword> or use the Inspector Search box.\n";
+    } else {
+        body += "Query: \"" + std::string(query) + "\" — " + std::to_string(hits.size()) + " result(s)\n\n";
+    }
+
+    struct LinkSpan {
+        std::uint32_t start{0};
+        std::uint32_t end{0};
+        std::string href;
+    };
+    std::vector<LinkSpan> links;
+
+    for (const auto& hit : hits) {
+        const auto title_start = static_cast<std::uint32_t>(body.size());
+        const std::string heading = hit.title.empty() ? hit.canonical_uri : hit.title;
+        body += heading;
+        const auto title_end = static_cast<std::uint32_t>(body.size());
+        links.push_back(LinkSpan{title_start, title_end, hit.canonical_uri});
+        body += "\n";
+        body += hit.canonical_uri + "  [bytes " + std::to_string(hit.matched_span.byte_offset) +
+                ".." + std::to_string(hit.matched_span.end_offset()) + "]\n";
+        if (!hit.snippet_utf8.empty()) {
+            body += hit.snippet_utf8 + "\n";
+        }
+        body += "\n";
+    }
+
+    const std::string search_uri = query.empty()
+        ? "xanadu://search"
+        : ("xanadu://search?q=" + std::string(query));
+    auto doc_res = core::XanaduDocument::create_immutable_snapshot(
+        search_uri,
+        query.empty() ? "Search" : ("Search: " + std::string(query)),
+        core::DocumentOriginKind::XanaduNote,
+        body,
+        buffer_store_);
+    if (doc_res.is_ok()) {
+        auto doc = std::move(doc_res.value());
+        core::StandoffAnnotation h1;
+        h1.range = core::LogicalRange{0, 37};
+        h1.kind = core::AnnotationKind::Heading;
+        h1.level_or_depth = 1;
+        h1.tag_name = "h1";
+        (void)doc->add_annotation(std::move(h1));
+
+        for (const auto& l : links) {
+            core::StandoffAnnotation a;
+            a.range = core::LogicalRange{l.start, l.end};
+            a.kind = core::AnnotationKind::Link;
+            a.tag_name = "a";
+            a.href = l.href;
+            (void)doc->add_annotation(std::move(a));
+        }
+        if (auto p = net::parse_uri(search_uri); p.is_ok()) {
+            tab.current_uri = std::move(p.value());
+        }
+        tab.address_input = search_uri;
+        tab.status_message = "Search: " + std::to_string(hits.size()) + " hit(s)";
+        tab.attach_document(std::move(doc), link_store_.get(), {}, false);
+    }
+}
+
+void Workspace::open_search_hit(std::size_t pane_idx, const search::SearchHit& hit) {
+    if (pane_idx >= panes_.size()) return;
+    const std::size_t t_idx = panes_[pane_idx].active_tab_index();
+    if (t_idx >= panes_[pane_idx].tabs().size()) return;
+    auto& tab = panes_[pane_idx].tabs()[t_idx];
+    if (!hit.matched_span.empty()) {
+        tab.pending_highlight_range = core::LogicalRange{
+            hit.matched_span.byte_offset, hit.matched_span.end_offset()};
+    }
+    navigate_tab(pane_idx, t_idx, hit.canonical_uri, true);
+    if (!tab.is_loading && tab.document && tab.pending_highlight_range.has_value()) {
+        const auto r = *tab.pending_highlight_range;
+        if (r.end_byte <= tab.document->byte_length() && !r.empty()) {
+            tab.selection_range = r;
+        }
+        tab.pending_highlight_range.reset();
+    }
 }
 
 std::string Workspace::rotate_tor_circuits() {
@@ -420,6 +574,7 @@ bool Workspace::transclude_into_tab(
     if (link_store_) {
         (void)link_store_->save_xanadu_document(*target_tab.document);
     }
+    index_document_if_allowed(target_tab);
     target_tab.status_message = "Transcluded " + std::to_string(foreign_span.byte_length) + " bytes";
     return true;
 }

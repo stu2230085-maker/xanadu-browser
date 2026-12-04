@@ -70,6 +70,10 @@ void XanaduApp::register_commands() {
             pm->set_routing_mode(next);
         }
     }});
+    bus.register_command({"search.open", "Full-Text Search (xanadu://search)", "Ctrl+Shift+F", [this]() {
+        workspace_.navigate_active_tab("xanadu://search", true);
+        sync_omnibar_from_active_tab();
+    }});
 }
 
 void XanaduApp::sync_omnibar_from_active_tab() {
@@ -402,6 +406,11 @@ void XanaduApp::render_frame() {
 
     const ImGuiIO& io = ImGui::GetIO();
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K)) command_palette_.open();
+    if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F)) {
+        inspector_open_ = true;
+        workspace_.navigate_active_tab("xanadu://search", true);
+        sync_omnibar_from_active_tab();
+    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T)) {
         (void)workspace_.new_tab_in_pane(workspace_.active_pane_index());
         sync_omnibar_from_active_tab();

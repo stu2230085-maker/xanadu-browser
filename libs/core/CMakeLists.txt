@@ -7,6 +7,7 @@ xanadu_add_library(
         src/annotation.cpp
         src/document.cpp
         src/link_store.cpp
+        src/schema_migrator.cpp
     PUBLIC_DEPS
         Xanadu::foundation
     PRIVATE_DEPS

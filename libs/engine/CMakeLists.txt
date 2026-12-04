@@ -10,6 +10,7 @@ xanadu_add_library(
     PUBLIC_DEPS
         Xanadu::core
         Xanadu::net
+        Xanadu::search
         Xanadu::protocols
         Xanadu::layout
         Xanadu::js

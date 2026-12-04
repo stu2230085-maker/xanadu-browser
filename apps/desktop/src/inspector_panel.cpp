@@ -20,6 +20,32 @@ void InspectorPanel::render(
     ImGui::TextUnformatted("Xanadu Inspector");
     ImGui::Separator();
 
+    if (ImGui::CollapsingHeader("Full-Text Search (FTS5)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        static char search_buf[256] = "";
+        static std::vector<search::SearchHit> last_hits;
+        ImGui::SetNextItemWidth(-54.0f);
+        const bool enter = ImGui::InputTextWithHint(
+            "##FtsSearch", "Search (JP/EN)...", search_buf, sizeof(search_buf),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (enter || ImGui::Button("Find")) {
+            last_hits = workspace.search_documents(search_buf, 16);
+        }
+        if (!last_hits.empty()) {
+            for (std::size_t i = 0; i < last_hits.size(); ++i) {
+                const auto& hit = last_hits[i];
+                const std::string title = hit.title.empty() ? hit.canonical_uri : hit.title;
+                const std::string label = title + "##sh" + std::to_string(i);
+                if (ImGui::Selectable(label.c_str())) {
+                    workspace.open_search_hit(workspace.active_pane_index(), hit);
+                }
+                if (!hit.snippet_utf8.empty()) {
+                    ImGui::TextDisabled("%s", hit.snippet_utf8.c_str());
+                }
+            }
+        }
+    }
+
     if (pm != nullptr && ImGui::CollapsingHeader("Tor & Privacy", ImGuiTreeNodeFlags_DefaultOpen)) {
         const char* modes[] = {"Direct (.onion Fail-Closed)", "AutoOnion (Default)", "TorOnly (All Traffic)"};
         int mode_idx = static_cast<int>(pm->routing_mode());
