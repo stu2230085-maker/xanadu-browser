@@ -179,11 +179,14 @@ DocumentDiffResult compute_document_diff(
         new_by_hash[new_paras[j].hash].push_back(j);
     }
 
-    struct ExactPair {
+    struct MatchedPair {
         std::size_t old_idx{0};
         std::size_t new_idx{0};
+        bool exact{true};
+        float similarity{1.0f};
     };
-    std::vector<ExactPair> exact_pairs;
+    std::vector<MatchedPair> matched_pairs;
+
     for (std::size_t i = 0; i < old_paras.size(); ++i) {
         auto it = new_by_hash.find(old_paras[i].hash);
         if (it == new_by_hash.end()) continue;
@@ -194,32 +197,10 @@ DocumentDiffResult compute_document_diff(
                 q.erase(qit);
                 old_matched[i] = true;
                 new_matched[j] = true;
-                exact_pairs.push_back(ExactPair{i, j});
+                matched_pairs.push_back(MatchedPair{i, j, true, 1.0f});
                 break;
             }
         }
-    }
-
-    // LIS on matched new_idx sequence separates Unchanged (on LIS) from Moved (off LIS)
-    std::vector<std::size_t> new_seq;
-    new_seq.reserve(exact_pairs.size());
-    for (const auto& ep : exact_pairs) {
-        new_seq.push_back(ep.new_idx);
-    }
-    const auto lis_mask = compute_lis_mask(new_seq);
-
-    for (std::size_t k = 0; k < exact_pairs.size(); ++k) {
-        const auto& ep = exact_pairs[k];
-        DiffRibbonLink link;
-        link.kind = lis_mask[k] ? DiffKind::Unchanged : DiffKind::Moved;
-        link.old_span = core::SpanRef{
-            old_doc.id(), old_paras[ep.old_idx].range.start_byte, old_paras[ep.old_idx].range.length()};
-        link.new_span = core::SpanRef{
-            new_doc.id(), new_paras[ep.new_idx].range.start_byte, new_paras[ep.new_idx].range.length()};
-        link.similarity = 1.0f;
-        if (link.kind == DiffKind::Unchanged) ++res.unchanged_count;
-        else ++res.moved_count;
-        res.links.push_back(std::move(link));
     }
 
     // Stage 2: Fuzzy Modify detection via UTF-8 codepoint trigram Jaccard similarity
@@ -269,17 +250,41 @@ DocumentDiffResult compute_document_diff(
             if (old_matched[c.old_idx] || new_matched[c.new_idx]) continue;
             old_matched[c.old_idx] = true;
             new_matched[c.new_idx] = true;
-
-            DiffRibbonLink link;
-            link.kind = DiffKind::Modified;
-            link.old_span = core::SpanRef{
-                old_doc.id(), old_paras[c.old_idx].range.start_byte, old_paras[c.old_idx].range.length()};
-            link.new_span = core::SpanRef{
-                new_doc.id(), new_paras[c.new_idx].range.start_byte, new_paras[c.new_idx].range.length()};
-            link.similarity = c.sim;
-            ++res.modified_count;
-            res.links.push_back(std::move(link));
+            matched_pairs.push_back(MatchedPair{c.old_idx, c.new_idx, false, c.sim});
         }
+    }
+
+    // LIS on ALL matched anchors (sorted by old_idx) accurately detects paragraphs moved past
+    // either Unchanged or Modified neighbors!
+    std::sort(matched_pairs.begin(), matched_pairs.end(), [](const MatchedPair& a, const MatchedPair& b) {
+        return a.old_idx < b.old_idx;
+    });
+    std::vector<std::size_t> new_seq;
+    new_seq.reserve(matched_pairs.size());
+    for (const auto& mp : matched_pairs) {
+        new_seq.push_back(mp.new_idx);
+    }
+    const auto lis_mask = compute_lis_mask(new_seq);
+
+    for (std::size_t k = 0; k < matched_pairs.size(); ++k) {
+        const auto& mp = matched_pairs[k];
+        DiffRibbonLink link;
+        if (!mp.exact) {
+            link.kind = DiffKind::Modified;
+            ++res.modified_count;
+        } else if (lis_mask[k]) {
+            link.kind = DiffKind::Unchanged;
+            ++res.unchanged_count;
+        } else {
+            link.kind = DiffKind::Moved;
+            ++res.moved_count;
+        }
+        link.old_span = core::SpanRef{
+            old_doc.id(), old_paras[mp.old_idx].range.start_byte, old_paras[mp.old_idx].range.length()};
+        link.new_span = core::SpanRef{
+            new_doc.id(), new_paras[mp.new_idx].range.start_byte, new_paras[mp.new_idx].range.length()};
+        link.similarity = mp.similarity;
+        res.links.push_back(std::move(link));
     }
 
     // Stage 3: Remaining unmatched paragraphs -> Deleted / Inserted
