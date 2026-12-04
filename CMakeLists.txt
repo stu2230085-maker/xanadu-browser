@@ -11,30 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(XANADU_BUILD_TESTS "Build doctest unit test suites" ON)
 
-# Shared compiler warning and UTF-8 configuration (no third-party headers leaked)
-add_library(xanadu_compiler_flags INTERFACE)
-target_compile_features(xanadu_compiler_flags INTERFACE cxx_std_20)
-if(MSVC)
-    target_compile_options(xanadu_compiler_flags INTERFACE
-        /utf-8
-        /Zc:__cplusplus
-        /permissive-
-        /W4
-    )
-    target_compile_definitions(xanadu_compiler_flags INTERFACE
-        NOMINMAX
-        WIN32_LEAN_AND_MEAN
-        _CRT_SECURE_NO_WARNINGS
-    )
-else()
-    target_compile_options(xanadu_compiler_flags INTERFACE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
-    )
-endif()
+include(cmake/XanaduTargets.cmake)
 
 # Layer 1, 2, 3 dependencies (vcpkg or system/FetchContent fallback)
 include(FetchContent)
