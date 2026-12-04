@@ -3,14 +3,17 @@ xanadu_add_library(
     DAG_RANK 30
     SOURCES
         src/uri.cpp
+        src/tofu_store.cpp
         src/fetcher.cpp
         src/async_fetch_pool.cpp
     PUBLIC_DEPS
         Xanadu::foundation
+        Xanadu::core
         Xanadu::privacy
         Threads::Threads
     PRIVATE_DEPS
         CURL::libcurl
+        ${XANADU_SQLITE3_TARGET}
 )
 
 xanadu_add_test(

@@ -25,7 +25,8 @@ std::string_view trim_ascii(std::string_view sv) noexcept {
 
 bool is_network_scheme(std::string_view lower_scheme) noexcept {
     return lower_scheme == "https" || lower_scheme == "http" ||
-           lower_scheme == "gopher" || lower_scheme == "gophers";
+           lower_scheme == "gopher" || lower_scheme == "gophers" ||
+           lower_scheme == "gemini";
 }
 
 } // namespace
@@ -175,8 +176,10 @@ Result<std::monostate, PrivacyError> TorPolicyEngine::validate_redirect(
         return make_err(PrivacyError::CrossBoundaryRedirectBlocked);
     }
 
+    const bool from_tls = (low_from_s == "https" || low_from_s == "gemini" || low_from_s == "gophers");
+    const bool to_plain = (low_to_s == "http" || low_to_s == "gopher");
     if (routed_via_tor && !to_onion && config_.block_https_downgrade_under_tor &&
-        low_from_s == "https" && low_to_s == "http") {
+        from_tls && to_plain) {
         return make_err(PrivacyError::InsecureDowngradeBlocked);
     }
 

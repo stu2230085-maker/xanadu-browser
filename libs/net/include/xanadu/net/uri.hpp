@@ -13,6 +13,7 @@ enum class Scheme : std::uint8_t {
     Http,
     Gopher,
     Gophers,
+    Gemini,
     File,
     Xanadu
 };

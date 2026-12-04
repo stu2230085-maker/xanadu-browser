@@ -148,6 +148,7 @@ std::string_view scheme_name(Scheme scheme) noexcept {
         case Scheme::Http:    return "http";
         case Scheme::Gopher:  return "gopher";
         case Scheme::Gophers: return "gophers";
+        case Scheme::Gemini:  return "gemini";
         case Scheme::File:    return "file";
         case Scheme::Xanadu:  return "xanadu";
     }
@@ -160,6 +161,7 @@ std::uint16_t default_port(Scheme scheme) noexcept {
         case Scheme::Http:    return 80;
         case Scheme::Gopher:  return 70;
         case Scheme::Gophers: return 70;
+        case Scheme::Gemini:  return 1965;
         case Scheme::File:    return 0;
         case Scheme::Xanadu:  return 0;
     }
@@ -252,6 +254,8 @@ Result<ParsedUri, UriError> parse_uri(std::string_view raw_uri) {
         out.scheme = Scheme::Gopher;
     } else if (scheme_lower == "gophers") {
         out.scheme = Scheme::Gophers;
+    } else if (scheme_lower == "gemini") {
+        out.scheme = Scheme::Gemini;
     } else if (scheme_lower == "file") {
         out.scheme = Scheme::File;
     } else if (scheme_lower == "xanadu") {
