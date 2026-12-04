@@ -19,7 +19,9 @@ enum class DocumentOriginKind : std::uint8_t {
     GopherMenu,
     GopherText,
     LocalFile,
-    XanaduNote
+    XanaduNote,
+    GeminiText,
+    Feed
 };
 
 class XanaduDocument {
