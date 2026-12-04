@@ -1,0 +1,6 @@
+Gopher Plain Text Article (Item Type 0)
+=======================================
+
+ColumnA	ColumnB	ColumnC
+Tabs inside a type-0 article must NOT be parsed as a Gophermap menu.
+.
