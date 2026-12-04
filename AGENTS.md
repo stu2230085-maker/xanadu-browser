@@ -4,7 +4,7 @@ Read `docs/SPEC.md` completely before writing or modifying code.
 
 ## Core Rules
 1. **One Step, One Module**: Implement strictly one step/module at a time according to Section 4 of `docs/SPEC.md`. Do not jump ahead to UI code while headless layers (`net/`, `core/`, `ingest/`) have failing tests.
-2. **Headless Testability First**: Keep `src/net/`, `src/core/`, `src/ingest/`, `src/js/`, and `src/layout/` completely free of SDL3/ImGui headers. Every new module must ship with `doctest` unit tests in `tests/`.
+2. **Headless Testability First**: Keep every library under `libs/` (`libs/foundation`, `libs/core`, `libs/privacy`, `libs/net`, `libs/protocols`, `libs/layout`, `libs/js`, `libs/engine`, etc.) completely free of SDL3/ImGui headers. Every module must ship with `doctest` unit tests in `libs/<module>/tests/`.
 3. **Verify Before Moving On**: Run `cmake --build` and `ctest --output-on-failure` after each change. Only proceed when all tests pass cleanly.
 4. **Offline-Safe Tests**: Put HTML and Gophermap test inputs under `tests/fixtures/` so `ctest` passes without internet access. Mark any live-network smoke tests as opt-in.
 5. **Windows-Friendly Dependencies**:

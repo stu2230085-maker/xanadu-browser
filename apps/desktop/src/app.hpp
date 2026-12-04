@@ -1,0 +1,50 @@
+#pragma once
+
+#include "bridge_renderer.hpp"
+#include "command_palette.hpp"
+#include "font_manager.hpp"
+#include "inspector_panel.hpp"
+
+#include <xanadu/engine/workspace.hpp>
+
+#include <filesystem>
+#include <optional>
+#include <string>
+
+namespace xanadu::ui {
+
+struct TransclusionDragPayload {
+    std::string source_doc_id;
+    std::uint32_t byte_offset{0};
+    std::uint32_t byte_length{0};
+    std::string preview_text;
+};
+
+// Thin SDL3 + Dear ImGui presentation & input shell delegating all browser state to engine::Workspace.
+class XanaduApp {
+public:
+    explicit XanaduApp(std::filesystem::path db_path = "xanadu_links.sqlite3");
+    ~XanaduApp();
+
+    int run();
+
+private:
+    void register_commands();
+    void sync_omnibar_from_active_tab();
+    void render_frame();
+    void render_omnibar();
+    void render_pane(std::size_t pane_idx, float width_px);
+    void render_status_bar();
+
+    engine::Workspace workspace_;
+    FontManager font_manager_;
+    BridgeRenderer bridge_renderer_;
+    InspectorPanel inspector_panel_;
+    CommandPalette command_palette_;
+
+    bool inspector_open_{true};
+    char omnibar_buf_[1024]{};
+    std::optional<TransclusionDragPayload> active_drag_payload_;
+};
+
+} // namespace xanadu::ui

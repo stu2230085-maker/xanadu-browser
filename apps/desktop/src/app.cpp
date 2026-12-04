@@ -1,0 +1,492 @@
+#include "app.hpp"
+#include "theme.hpp"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_sdlrenderer3.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+namespace xanadu::ui {
+
+namespace {
+
+constexpr const char* kTransclusionDndType = "XANADU_SPAN_REF";
+
+void copy_to_buf(char* dst, std::size_t dst_size, std::string_view src) noexcept {
+    const std::size_t n = std::min(src.size(), dst_size - 1);
+    std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
+
+} // namespace
+
+XanaduApp::XanaduApp(std::filesystem::path db_path)
+    : workspace_(std::move(db_path), 3) {}
+
+XanaduApp::~XanaduApp() {
+    workspace_.save_session();
+}
+
+void XanaduApp::register_commands() {
+    auto& bus = workspace_.command_bus();
+    bus.clear();
+    bus.register_command({"tab.new", "New Tab in Active Pane", "Ctrl+T", [this]() {
+        (void)workspace_.new_tab_in_pane(workspace_.active_pane_index());
+        sync_omnibar_from_active_tab();
+    }});
+    bus.register_command({"note.new", "New Synthesis Note (xanadu://notes/...)", "", [this]() {
+        const std::size_t p = workspace_.active_pane_index();
+        (void)workspace_.new_tab_in_pane(p, "xanadu://notes/note-" + std::to_string(workspace_.panes()[p].tabs().size() + 1));
+        sync_omnibar_from_active_tab();
+    }});
+    bus.register_command({"pane.split", "Split Pane (Add Pane)", "", [this]() {
+        (void)workspace_.add_pane();
+    }});
+    bus.register_command({"ui.inspector", "Toggle Right Inspector", "", [this]() {
+        inspector_open_ = !inspector_open_;
+    }});
+    bus.register_command({"view.reader", "Toggle Reader Mode (Hide Chrome)", "", [this]() {
+        workspace_.settings().reader_hide_chrome = !workspace_.settings().reader_hide_chrome;
+    }});
+    bus.register_command({"nav.gopher", "Open Floodgap Gopherhole (gopher://gopher.floodgap.com/)", "", [this]() {
+        workspace_.navigate_active_tab("gopher://gopher.floodgap.com/", true);
+        sync_omnibar_from_active_tab();
+    }});
+}
+
+void XanaduApp::sync_omnibar_from_active_tab() {
+    if (const auto* tab = workspace_.active_tab(); tab != nullptr) {
+        copy_to_buf(omnibar_buf_, sizeof(omnibar_buf_), tab->address_input);
+    }
+}
+
+void XanaduApp::render_omnibar() {
+    const auto* active = workspace_.active_tab();
+    const auto badge = active ? badge_for_uri(active->current_uri) : ProtocolBadgeStyle{"XANADU", ImVec4(0.12f, 0.38f, 0.62f, 1.0f), ImVec4(1, 1, 1, 1)};
+
+    ImGui::PushStyleColor(ImGuiCol_Button, badge.bg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, badge.bg);
+    ImGui::PushStyleColor(ImGuiCol_Text, badge.fg);
+    ImGui::Button(badge.label);
+    ImGui::PopStyleColor(3);
+
+    ImGui::SameLine();
+    if (ImGui::Button("<")) {
+        workspace_.go_back(workspace_.active_pane_index());
+        sync_omnibar_from_active_tab();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(">")) {
+        workspace_.go_forward(workspace_.active_pane_index());
+        sync_omnibar_from_active_tab();
+    }
+
+    ImGui::SameLine();
+    const float right_buttons_w = 270.0f;
+    ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - right_buttons_w));
+    if (ImGui::InputTextWithHint("##Omnibar", "https://, gopher://, file://, xanadu://...",
+            omnibar_buf_, sizeof(omnibar_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        workspace_.navigate_active_tab(omnibar_buf_, true);
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Go")) {
+        workspace_.navigate_active_tab(omnibar_buf_, true);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("+Tab")) {
+        (void)workspace_.new_tab_in_pane(workspace_.active_pane_index());
+        sync_omnibar_from_active_tab();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("+Pane") && workspace_.panes().size() < 3) {
+        (void)workspace_.add_pane();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(inspector_open_ ? "Hide Insp" : "Inspector")) {
+        inspector_open_ = !inspector_open_;
+    }
+}
+
+void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
+    auto& pane = workspace_.panes()[pane_idx];
+    const bool is_active_pane = (pane_idx == workspace_.active_pane_index());
+
+    ImGui::PushID(static_cast<int>(pane.pane_id()));
+    if (is_active_pane) {
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.34f, 0.65f, 1.00f, 0.85f));
+    }
+
+    ImGui::BeginChild("##PaneContainer", ImVec2(width_px, 0.0f), ImGuiChildFlags_Borders);
+    if (is_active_pane) {
+        ImGui::PopStyleColor();
+    }
+
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        workspace_.set_active_pane_index(pane_idx);
+        sync_omnibar_from_active_tab();
+    }
+
+    // Multi-tab strip per pane
+    if (ImGui::BeginTabBar("##PaneTabs", ImGuiTabBarFlags_AutoSelectNewTabs | ImGuiTabBarFlags_FittingPolicyScroll)) {
+        std::optional<std::size_t> tab_to_close;
+        for (std::size_t t = 0; t < pane.tabs().size(); ++t) {
+            auto& tab = pane.tabs()[t];
+            std::string label = tab.document ? tab.document->title() : "New Tab";
+            if (label.size() > 24) label = label.substr(0, 21) + "...";
+            label += "##t" + std::to_string(tab.tab_id);
+
+            bool tab_open = true;
+            const bool* open_ptr = pane.tabs().size() > 1 ? &tab_open : nullptr;
+            if (ImGui::BeginTabItem(label.c_str(), open_ptr ? &tab_open : nullptr)) {
+                if (pane.active_tab_index() != t) {
+                    pane.set_active_tab_index(t);
+                    if (is_active_pane) sync_omnibar_from_active_tab();
+                }
+                ImGui::EndTabItem();
+            }
+            if (open_ptr != nullptr && !tab_open) {
+                tab_to_close = t;
+            }
+        }
+        if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) {
+            (void)workspace_.new_tab_in_pane(pane_idx);
+            if (is_active_pane) sync_omnibar_from_active_tab();
+        }
+        ImGui::EndTabBar();
+
+        if (tab_to_close.has_value()) {
+            (void)workspace_.close_tab_in_pane(pane_idx, *tab_to_close);
+            if (is_active_pane) sync_omnibar_from_active_tab();
+        }
+    }
+
+    auto* tab = pane.active_tab();
+    if (tab == nullptr) {
+        ImGui::EndChild();
+        ImGui::PopID();
+        return;
+    }
+
+    const auto badge = badge_for_uri(tab->current_uri);
+    ImGui::TextColored(badge.fg, "[%s]", badge.label);
+    if (tab->is_loading) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(Loading...)");
+    }
+
+    if (tab->selection_range.has_value() && tab->document) {
+        ImGui::SameLine();
+        ImGui::SmallButton("Drag Transclusion");
+        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+            auto spans_res = tab->document->piece_table().resolve_to_origin_spans(*tab->selection_range);
+            if (spans_res.is_ok() && !spans_res.value().empty()) {
+                const auto& first_span = spans_res.value().front();
+                TransclusionDragPayload payload;
+                payload.source_doc_id = first_span.doc_id.value;
+                payload.byte_offset = first_span.byte_offset;
+                payload.byte_length = first_span.byte_length;
+                if (auto preview = tab->document->text_slice(*tab->selection_range); preview.is_ok()) {
+                    payload.preview_text = preview.value().substr(0, 64);
+                }
+                active_drag_payload_ = payload;
+                int dummy = 1;
+                ImGui::SetDragDropPayload(kTransclusionDndType, &dummy, sizeof(dummy));
+                ImGui::Text("Transclude: \"%s...\"", payload.preview_text.c_str());
+            }
+            ImGui::EndDragDropSource();
+        }
+    }
+    ImGui::Separator();
+
+    const float footer_reserve = (tab->document && tab->document->is_mutable()) ? 36.0f : 0.0f;
+    ImGui::BeginChild("##DocScroll", ImVec2(0.0f, -footer_reserve), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+
+    if (tab->pending_scroll_target_y.has_value()) {
+        ImGui::SetScrollY(*tab->pending_scroll_target_y);
+        tab->pending_scroll_target_y.reset();
+    }
+
+    const ImVec2 win_pos = ImGui::GetWindowPos();
+    const ImVec2 win_size = ImGui::GetWindowSize();
+    tab->viewport_geom = layout::PaneViewportGeometry{
+        layout::Rect{win_pos.x, win_pos.y, win_size.x, win_size.y},
+        ImGui::GetScrollY()
+    };
+
+    tab->ensure_layout_up_to_date(
+        workspace_.layout_engine(),
+        font_manager_,
+        std::max(120.0f, win_size.x - 16.0f),
+        workspace_.settings().layer_mask(),
+        workspace_.settings().reader_hide_chrome);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(std::max(1.0f, win_size.x - 16.0f), std::max(1.0f, tab->layout_cache.total_height)));
+
+    if (tab->document && tab->document->is_mutable() && ImGui::BeginDragDropTarget()) {
+        if (ImGui::AcceptDragDropPayload(kTransclusionDndType) != nullptr && active_drag_payload_.has_value()) {
+            const core::SpanRef foreign{
+                core::DocumentId{active_drag_payload_->source_doc_id},
+                active_drag_payload_->byte_offset,
+                active_drag_payload_->byte_length
+            };
+            (void)workspace_.transclude_into_tab(pane_idx, pane.active_tab_index(), foreign);
+            active_drag_payload_.reset();
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    for (const auto& dec : tab->layout_cache.decorations) {
+        const ImVec2 p0(origin.x + dec.doc_rect.x, origin.y + dec.doc_rect.y);
+        const ImVec2 p1(origin.x + dec.doc_rect.right(), origin.y + dec.doc_rect.bottom());
+        if (p1.y < win_pos.y || p0.y > win_pos.y + win_size.y) continue;
+        if (dec.fill_rgba != 0) dl->AddRectFilled(p0, p1, rgba_to_imu32(dec.fill_rgba), 3.0f);
+        if (dec.border_rgba != 0 && dec.border_thickness > 0.0f) {
+            dl->AddRect(p0, p1, rgba_to_imu32(dec.border_rgba), 3.0f, 0, dec.border_thickness);
+        }
+    }
+
+    if (tab->selection_range.has_value() && !tab->selection_range->empty()) {
+        const auto sel_rects = tab->layout_cache.span_rects.rects_for_logical_range(*tab->selection_range, font_manager_);
+        for (const auto& r : sel_rects) {
+            dl->AddRectFilled(
+                ImVec2(origin.x + r.x, origin.y + r.y),
+                ImVec2(origin.x + r.right(), origin.y + r.bottom()),
+                IM_COL32(88, 166, 255, 85), 2.0f);
+        }
+    }
+
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool win_hovered = ImGui::IsWindowHovered();
+    std::string clicked_href;
+    std::optional<core::AnnotationId> clicked_elem_id;
+
+    for (const auto& run : tab->layout_cache.text_runs) {
+        const ImVec2 p0(origin.x + run.doc_rect.x, origin.y + run.doc_rect.y);
+        const ImVec2 p1(origin.x + run.doc_rect.right(), origin.y + run.doc_rect.bottom());
+        if (p1.y < win_pos.y || p0.y > win_pos.y + win_size.y) continue;
+
+        ImFont* font = font_manager_.font_for_role(run.font_role);
+        const float font_sz = font_manager_.font_size_for_role(run.font_role);
+        const ImU32 col = rgba_to_imu32(run.rgba_color);
+        dl->AddText(font, font_sz, p0, col, run.text.data(), run.text.data() + run.text.size());
+        if (run.underline) dl->AddLine(ImVec2(p0.x, p1.y - 2.0f), ImVec2(p1.x, p1.y - 2.0f), col, 1.0f);
+
+        if (win_hovered && mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y && mouse.y <= p1.y) {
+            if (!run.href.empty()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                    (!tab->selection_range.has_value() || tab->selection_range->empty())) {
+                    clicked_href = run.href;
+                }
+            }
+            if (run.element_annotation_id.has_value() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                clicked_elem_id = run.element_annotation_id;
+            }
+        }
+    }
+
+    if (win_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        tab->selection_anchor = tab->layout_cache.span_rects.hit_test_byte_offset(
+            mouse.x - origin.x, mouse.y - origin.y, font_manager_);
+        tab->selection_range.reset();
+    } else if (tab->selection_anchor.has_value() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f)) {
+        const auto cur = tab->layout_cache.span_rects.hit_test_byte_offset(
+            mouse.x - origin.x, mouse.y - origin.y, font_manager_);
+        if (cur.has_value()) {
+            const std::uint32_t a = std::min(*tab->selection_anchor, *cur);
+            const std::uint32_t b = std::max(*tab->selection_anchor, *cur);
+            if (a < b) tab->selection_range = core::LogicalRange{a, b};
+        }
+    }
+
+    ImGui::EndChild();
+
+    if (tab->document && tab->document->is_mutable()) {
+        char note_buf[512]{};
+        copy_to_buf(note_buf, sizeof(note_buf), tab->note_append_input);
+        ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 68.0f));
+        const bool submitted = ImGui::InputTextWithHint(
+            "##NoteAppend", "Append note text...", note_buf, sizeof(note_buf), ImGuiInputTextFlags_EnterReturnsTrue);
+        tab->note_append_input = note_buf;
+        ImGui::SameLine();
+        if ((submitted || ImGui::Button("Add")) && !tab->note_append_input.empty()) {
+            (void)tab->document->insert_utf8(tab->document->byte_length(), tab->note_append_input + "\n");
+            tab->note_append_input.clear();
+            if (workspace_.link_store() != nullptr) {
+                (void)workspace_.link_store()->save_xanadu_document(*tab->document);
+            }
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopID();
+
+    if (clicked_elem_id.has_value() && tab->js_context) {
+        const auto js_res = tab->js_context->dispatch_event(*clicked_elem_id, "click");
+        tab->last_js_stats = js_res.stats;
+    }
+    if (!clicked_href.empty()) {
+        workspace_.navigate_tab(pane_idx, pane.active_tab_index(), clicked_href, true);
+        if (is_active_pane) sync_omnibar_from_active_tab();
+    }
+}
+
+void XanaduApp::render_status_bar() {
+    const auto* active = workspace_.active_tab();
+    if (active == nullptr) return;
+    std::string span_str = active->document ? active->document->id().value : "(empty)";
+    if (active->document && active->selection_range.has_value()) {
+        span_str += " [" + std::to_string(active->selection_range->start_byte) + ".." +
+                    std::to_string(active->selection_range->end_byte) + "]";
+    }
+    const double js_kb = static_cast<double>(active->last_js_stats.memory_used_bytes) / 1024.0;
+    ImGui::Text("Span: %s  |  QuickJS: %.1f KiB (%.2f ms)  |  %s",
+        span_str.c_str(), js_kb, active->last_js_stats.last_exec_ms, active->status_message.c_str());
+}
+
+void XanaduApp::render_frame() {
+    if (workspace_.tick() > 0) {
+        sync_omnibar_from_active_tab();
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K)) command_palette_.open();
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T)) {
+        (void)workspace_.new_tab_in_pane(workspace_.active_pane_index());
+        sync_omnibar_from_active_tab();
+    }
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("##XanaduMainShell", nullptr,
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus);
+
+    render_omnibar();
+    ImGui::Separator();
+
+    const float status_h = 26.0f;
+    const float inspector_w = inspector_open_ ? 288.0f : 0.0f;
+    const ImVec2 canvas_origin = ImGui::GetCursorScreenPos();
+    const float canvas_w = std::max(200.0f, ImGui::GetContentRegionAvail().x - inspector_w);
+    const float canvas_h = std::max(100.0f, ImGui::GetContentRegionAvail().y - status_h - 6.0f);
+
+    ImGui::BeginChild("##TranspointingCanvas", ImVec2(canvas_w, canvas_h), ImGuiChildFlags_None);
+    const float bridge_gutter = 44.0f;
+    const auto& panes = workspace_.panes();
+    const float total_gutters = panes.size() > 1 ? bridge_gutter * static_cast<float>(panes.size() - 1) : 0.0f;
+    const float pane_w = std::max(160.0f, (canvas_w - total_gutters) / static_cast<float>(std::max<std::size_t>(1, panes.size())));
+
+    for (std::size_t i = 0; i < panes.size(); ++i) {
+        if (i > 0) ImGui::SameLine(0.0f, bridge_gutter);
+        render_pane(i, pane_w);
+    }
+    ImGui::EndChild();
+
+    if (inspector_open_ && workspace_.link_store() != nullptr) {
+        ImGui::SameLine();
+        inspector_panel_.render(inspector_open_, workspace_.active_tab(), *workspace_.link_store(),
+            workspace_.settings(), [this](const std::string& uri) {
+                workspace_.navigate_active_tab(uri, true);
+                sync_omnibar_from_active_tab();
+            });
+    }
+
+    if (workspace_.link_store() != nullptr) {
+        bridge_renderer_.render_bridges(
+            workspace_.panes(), *workspace_.link_store(), font_manager_,
+            canvas_origin, ImVec2(canvas_origin.x + canvas_w, canvas_origin.y + canvas_h));
+    }
+
+    ImGui::Separator();
+    render_status_bar();
+
+    if (command_palette_.is_open()) {
+        command_palette_.render(workspace_.command_bus());
+    }
+
+    ImGui::End();
+}
+
+int XanaduApp::run() {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    SDL_Window* window = SDL_CreateWindow(
+        "xanadu-browser", 1360, 820, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (window == nullptr) {
+        SDL_Quit();
+        return 1;
+    }
+
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, nullptr);
+    if (renderer == nullptr) {
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(renderer, 1);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+
+    apply_xanadu_dark_theme();
+    font_manager_.load_fonts();
+
+    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer3_Init(renderer);
+
+    workspace_.restore_session_or_default();
+    register_commands();
+    sync_omnibar_from_active_tab();
+
+    bool running = true;
+    while (running) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            ImGui_ImplSDL3_ProcessEvent(&event);
+            if (event.type == SDL_EVENT_QUIT) running = false;
+            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
+                event.window.windowID == SDL_GetWindowID(window)) {
+                running = false;
+            }
+        }
+
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+
+        render_frame();
+
+        ImGui::Render();
+        SDL_SetRenderDrawColor(renderer, 14, 17, 22, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+        SDL_RenderPresent(renderer);
+    }
+
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}
+
+} // namespace xanadu::ui

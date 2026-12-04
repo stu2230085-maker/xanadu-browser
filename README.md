@@ -8,19 +8,28 @@ Instead of treating pages as isolated, copy-pasted HTML trees, `xanadu-browser` 
 
 ```text
 xanadu-browser/
-├── CMakeLists.txt      # CMake + Ninja build (C++20)
-├── vcpkg.json          # Native dependencies (curl, lexbor, sqlite3, sdl3)
-├── AGENTS.md           # Workflow rules for autonomous coding agents (Antigravity, etc.)
+├── CMakeLists.txt          # Root CMake orchestrator (C++20 + Ninja)
+├── cmake/
+│   └── XanaduTargets.cmake # DAG-rank & headless UI-isolation target macros
+├── vcpkg.json              # Native dependencies (curl, lexbor, sqlite3, sdl3)
+├── AGENTS.md               # Workflow & atomic Conventional Commit rules
 ├── docs/
-│   └── SPEC.md         # Full architecture specification & Step 1-6 acceptance criteria
-├── src/
-│   ├── net/            # Layer 1: HTTPS / Gopher / file / xanadu:// fetcher
-│   ├── core/           # Layer 2: Xanadu core (PieceTable, SpanRef, Standoff, SQLite LinkStore)
-│   ├── ingest/         # Layer 3: HTML5 (lexbor) & Gophermap -> XanaduDocument normalizer
-│   ├── js/             # Layer 4: Sandboxed QuickJS-ng (v0.18.0+) + minimal DOM proxy & window.xanadu
-│   ├── layout/         # Layer 5: Headless block/inline box layout & span rect tracker
-│   └── ui/             # Layer 6: SDL3 + Dear ImGui multi-pane workspace & transpointing ribbons
-└── tests/              # doctest unit tests & offline fixtures
+│   ├── SPEC.md             # Core architecture specification
+│   ├── PLAN.md             # Step 1-6 detailed design
+│   ├── ROADMAP.md          # Phase 2A-4 large-scale expansion roadmap
+│   └── adr/                # Architecture Decision Records
+├── libs/                   # 100% Headless C++20 libraries (zero SDL3/ImGui)
+│   ├── foundation/         # Result<T,E>, UTF-8, SHA-256/HMAC, Config, EventBus
+│   ├── core/               # PieceTable, SpanRef, StandoffAnnotation, SQLite LinkStore
+│   ├── net/                # libcurl HTTPS/Gopher/file/xanadu transport & AsyncFetchPool
+│   ├── protocols/          # HTML5 (lexbor), Shift_JIS normalizer & Gopher (RFC 1436)
+│   ├── layout/             # Headless block/inline layout, SpanRectMap & BridgeGeometry
+│   ├── js/                 # Sandboxed QuickJS-ng (v0.18.0+) + generational DOM proxy
+│   └── engine/             # Workspace, Multi-Tab PaneModel, History, SessionStore, CommandBus
+├── apps/
+│   ├── desktop/            # Thin SDL3 + Dear ImGui multi-pane/multi-tab shell
+│   └── cli/                # Headless CLI fetch runner
+└── tests/fixtures/         # Shared offline HTML, Gophermap, and Shift_JIS fixtures
 ```
 
 ## Key Dependencies
