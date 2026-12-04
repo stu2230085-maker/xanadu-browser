@@ -1,0 +1,388 @@
+#include <xanadu/engine/workspace.hpp>
+
+#include <xanadu/protocols/ingest_router.hpp>
+
+#include <algorithm>
+#include <cctype>
+
+namespace xanadu::engine {
+
+namespace {
+
+bool is_onion_uri(const net::ParsedUri& uri) noexcept {
+    if (uri.host.size() < 6) return false;
+    std::string low = uri.host;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return low == "onion" || low.ends_with(".onion");
+}
+
+} // namespace
+
+Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
+    : db_path_(std::move(db_path)),
+      buffer_store_(std::make_shared<core::BufferStore>()) {
+
+    if (auto db_res = core::LinkStore::open(db_path_); db_res.is_ok()) {
+        link_store_ = std::make_unique<core::LinkStore>(std::move(db_res.value()));
+    } else if (auto mem_res = core::LinkStore::open(":memory:"); mem_res.is_ok()) {
+        link_store_ = std::make_unique<core::LinkStore>(std::move(mem_res.value()));
+    }
+
+    if (auto ses_res = SessionStore::open(db_path_); ses_res.is_ok()) {
+        session_store_ = std::make_unique<SessionStore>(std::move(ses_res.value()));
+    } else if (auto mem_ses = SessionStore::open(":memory:"); mem_ses.is_ok()) {
+        session_store_ = std::make_unique<SessionStore>(std::move(mem_ses.value()));
+    }
+
+    fetch_pool_ = std::make_unique<net::AsyncFetchPool>(fetch_workers);
+}
+
+Workspace::~Workspace() {
+    for (auto& pane : panes_) {
+        for (auto& tab : pane.tabs()) {
+            tab.active_stop_source.request_stop();
+            if (tab.document && tab.document->is_mutable() && link_store_) {
+                (void)link_store_->save_xanadu_document(*tab.document);
+            }
+        }
+    }
+}
+
+void Workspace::init_default_workspace() {
+    panes_.clear();
+    panes_.emplace_back(next_pane_id_++);
+    panes_.emplace_back(next_pane_id_++);
+    active_pane_idx_ = 0;
+
+    auto& tab0 = panes_[0].add_tab(next_tab_id_++, true);
+    {
+        auto welcome_uri = net::parse_uri("https://xanadu.local/welcome").value();
+        auto welcome_doc = core::XanaduDocument::create_immutable_snapshot(
+            welcome_uri.canonical_str(),
+            "Welcome to xanadu-browser",
+            core::DocumentOriginKind::WebHtml,
+            "xanadu-browser — Transclusion Workspace\n"
+            "Enter any https://, gopher://, file://, or xanadu:// URI in the Omnibar above.\n"
+            "Select any passage in this pane and drag it into a xanadu:// synthesis note pane to create a live zero-copy transclusion with glowing Bezier bridge ribbons.\n"
+            "Press Ctrl+K to open the Command Palette for pane splitting, new notes, and backlink jumps.\n",
+            buffer_store_);
+        if (welcome_doc.is_ok()) {
+            auto doc = std::move(welcome_doc.value());
+            core::StandoffAnnotation h1;
+            h1.range = core::LogicalRange{0, 41};
+            h1.kind = core::AnnotationKind::Heading;
+            h1.level_or_depth = 1;
+            h1.tag_name = "h1";
+            (void)doc->add_annotation(std::move(h1));
+
+            tab0.current_uri = welcome_uri;
+            tab0.address_input = welcome_uri.canonical_str();
+            tab0.history.push(tab0.address_input);
+            tab0.attach_document(std::move(doc), link_store_.get(), {}, false);
+        }
+    }
+
+    (void)panes_[1].add_tab(next_tab_id_++, true);
+    open_or_create_xanadu_note(1, 0, "xanadu://notes/scratchpad");
+}
+
+bool Workspace::restore_session_or_default() {
+    if (!session_store_) {
+        init_default_workspace();
+        return false;
+    }
+    auto loaded = session_store_->load_session();
+    if (loaded.is_err() || loaded.value().tabs.empty()) {
+        init_default_workspace();
+        return false;
+    }
+
+    const auto& snap = loaded.value();
+    const std::size_t count = std::clamp<std::size_t>(snap.pane_count, 1, 3);
+    panes_.clear();
+    for (std::size_t i = 0; i < count; ++i) {
+        panes_.emplace_back(next_pane_id_++);
+    }
+
+    for (const auto& entry : snap.tabs) {
+        const std::size_t p_idx = std::min(entry.pane_index, panes_.size() - 1);
+        auto& tab = panes_[p_idx].add_tab(next_tab_id_++, entry.is_active_in_pane);
+        const std::size_t t_idx = panes_[p_idx].tabs().size() - 1;
+        if (!entry.canonical_uri.empty()) {
+            if (entry.canonical_uri == "https://xanadu.local/welcome") {
+                tab.current_uri = net::parse_uri(entry.canonical_uri).value();
+                tab.address_input = entry.canonical_uri;
+                tab.history.push(entry.canonical_uri);
+            } else {
+                navigate_tab(p_idx, t_idx, entry.canonical_uri, true);
+            }
+        }
+    }
+
+    // Guarantee every pane has at least 1 tab
+    for (std::size_t i = 0; i < panes_.size(); ++i) {
+        if (panes_[i].tabs().empty()) {
+            (void)panes_[i].add_tab(next_tab_id_++, true);
+            open_or_create_xanadu_note(i, 0, "xanadu://notes/pane-" + std::to_string(i + 1));
+        }
+    }
+
+    active_pane_idx_ = std::min(snap.active_pane_index, panes_.size() - 1);
+    return true;
+}
+
+void Workspace::save_session() {
+    if (!session_store_) return;
+    SessionSnapshot snap;
+    snap.pane_count = panes_.size();
+    snap.active_pane_index = active_pane_idx_;
+
+    for (std::size_t p = 0; p < panes_.size(); ++p) {
+        const auto& pane = panes_[p];
+        std::size_t saved_t_idx = 0;
+        for (std::size_t t = 0; t < pane.tabs().size(); ++t) {
+            const auto& tab = pane.tabs()[t];
+            // Privacy rule: never persist ephemeral Tor / .onion tabs unless explicitly opted in
+            if (!settings_.persist_tor_history && (tab.ephemeral_tor_session || is_onion_uri(tab.current_uri))) {
+                continue;
+            }
+            if (tab.address_input.empty()) continue;
+            snap.tabs.push_back(SavedTabEntry{
+                p,
+                saved_t_idx++,
+                tab.address_input,
+                t == pane.active_tab_index()
+            });
+        }
+    }
+    (void)session_store_->save_session(snap);
+}
+
+void Workspace::set_active_pane_index(std::size_t idx) noexcept {
+    if (panes_.empty()) {
+        active_pane_idx_ = 0;
+        return;
+    }
+    active_pane_idx_ = std::min(idx, panes_.size() - 1);
+}
+
+TabState* Workspace::active_tab() noexcept {
+    if (panes_.empty()) return nullptr;
+    return panes_[std::min(active_pane_idx_, panes_.size() - 1)].active_tab();
+}
+
+const TabState* Workspace::active_tab() const noexcept {
+    if (panes_.empty()) return nullptr;
+    return panes_[std::min(active_pane_idx_, panes_.size() - 1)].active_tab();
+}
+
+std::size_t Workspace::add_pane(std::string_view initial_note_uri) {
+    if (panes_.size() >= 3) {
+        return panes_.size() - 1;
+    }
+    panes_.emplace_back(next_pane_id_++);
+    const std::size_t p_idx = panes_.size() - 1;
+    (void)panes_[p_idx].add_tab(next_tab_id_++, true);
+    const std::string uri = initial_note_uri.empty()
+        ? ("xanadu://notes/pane-" + std::to_string(panes_.size()))
+        : std::string(initial_note_uri);
+    open_or_create_xanadu_note(p_idx, 0, uri);
+    return p_idx;
+}
+
+TabState* Workspace::new_tab_in_pane(std::size_t pane_idx, std::string_view initial_uri) {
+    if (pane_idx >= panes_.size()) return nullptr;
+    auto& tab = panes_[pane_idx].add_tab(next_tab_id_++, true);
+    const std::size_t t_idx = panes_[pane_idx].tabs().size() - 1;
+    if (!initial_uri.empty()) {
+        navigate_tab(pane_idx, t_idx, initial_uri, true);
+    } else {
+        open_or_create_xanadu_note(pane_idx, t_idx, "xanadu://notes/tab-" + std::to_string(tab.tab_id));
+    }
+    return &panes_[pane_idx].tabs()[t_idx];
+}
+
+bool Workspace::close_tab_in_pane(std::size_t pane_idx, std::size_t tab_idx) {
+    if (pane_idx >= panes_.size()) return false;
+    return panes_[pane_idx].close_tab(tab_idx);
+}
+
+void Workspace::open_or_create_xanadu_note(
+    std::size_t pane_idx, std::size_t tab_idx, const std::string& canonical_uri) {
+    if (pane_idx >= panes_.size() || tab_idx >= panes_[pane_idx].tabs().size()) return;
+    auto parsed = net::parse_uri(canonical_uri);
+    if (parsed.is_err()) return;
+
+    auto& tab = panes_[pane_idx].tabs()[tab_idx];
+    tab.current_uri = parsed.value();
+    tab.address_input = canonical_uri;
+    tab.is_loading = false;
+    tab.ephemeral_tor_session = false;
+
+    std::unique_ptr<core::XanaduDocument> note;
+    if (link_store_) {
+        auto loaded = link_store_->load_xanadu_document(canonical_uri, buffer_store_);
+        if (loaded.is_ok()) {
+            note = std::move(loaded.value());
+        }
+    }
+    if (!note) {
+        note = core::XanaduDocument::create_mutable_note(canonical_uri, "Synthesis Note", buffer_store_);
+        (void)note->insert_utf8(0, "# Synthesis Note\nDrop passages from any HTTPS or Gopher pane here to transclude.\n\n");
+        if (link_store_) {
+            (void)link_store_->save_xanadu_document(*note);
+        }
+    }
+    tab.attach_document(std::move(note), link_store_.get(), {}, false);
+}
+
+void Workspace::navigate_tab(
+    std::size_t pane_idx, std::size_t tab_idx, std::string_view raw_uri, bool push_history) {
+    if (pane_idx >= panes_.size() || tab_idx >= panes_[pane_idx].tabs().size()) return;
+
+    auto parsed_res = net::parse_uri(raw_uri);
+    if (parsed_res.is_err()) {
+        std::string guessed = "https://";
+        guessed.append(raw_uri);
+        parsed_res = net::parse_uri(guessed);
+        if (parsed_res.is_err()) {
+            panes_[pane_idx].tabs()[tab_idx].status_message = "Invalid URI";
+            return;
+        }
+    }
+
+    const auto& uri = parsed_res.value();
+    auto& tab = panes_[pane_idx].tabs()[tab_idx];
+
+    tab.active_stop_source.request_stop();
+    tab.active_stop_source = std::stop_source{};
+    tab.active_nav_seq = next_nav_seq_++;
+    tab.address_input = uri.canonical_str(true);
+    tab.current_uri = uri;
+    tab.ephemeral_tor_session = is_onion_uri(uri);
+
+    if (push_history) {
+        tab.history.push(tab.address_input);
+    }
+
+    if (uri.scheme == net::Scheme::Xanadu) {
+        open_or_create_xanadu_note(pane_idx, tab_idx, uri.canonical_str());
+        return;
+    }
+
+    tab.is_loading = true;
+    tab.status_message = "Loading " + uri.canonical_str() + "...";
+    fetch_pool_->enqueue(net::FetchRequest{
+        tab.tab_id,
+        tab.active_nav_seq,
+        uri,
+        tab.active_stop_source.get_token(),
+        std::nullopt
+    });
+}
+
+void Workspace::navigate_active_tab(std::string_view raw_uri, bool push_history) {
+    if (panes_.empty()) return;
+    const std::size_t p = std::min(active_pane_idx_, panes_.size() - 1);
+    const std::size_t t = panes_[p].active_tab_index();
+    navigate_tab(p, t, raw_uri, push_history);
+}
+
+void Workspace::go_back(std::size_t pane_idx) {
+    if (pane_idx >= panes_.size()) return;
+    auto* tab = panes_[pane_idx].active_tab();
+    if (tab == nullptr) return;
+    if (auto prev = tab->history.go_back(); prev.has_value()) {
+        navigate_tab(pane_idx, panes_[pane_idx].active_tab_index(), *prev, false);
+    }
+}
+
+void Workspace::go_forward(std::size_t pane_idx) {
+    if (pane_idx >= panes_.size()) return;
+    auto* tab = panes_[pane_idx].active_tab();
+    if (tab == nullptr) return;
+    if (auto next = tab->history.go_forward(); next.has_value()) {
+        navigate_tab(pane_idx, panes_[pane_idx].active_tab_index(), *next, false);
+    }
+}
+
+std::size_t Workspace::tick() {
+    auto batch = fetch_pool_->drain_completed();
+    std::size_t processed = 0;
+
+    for (auto& comp : batch) {
+        TabState* target_tab = nullptr;
+        for (auto& pane : panes_) {
+            if (auto* found = pane.find_tab_by_id(comp.request_id); found != nullptr) {
+                target_tab = found;
+                break;
+            }
+        }
+        if (target_tab == nullptr || target_tab->active_nav_seq != comp.navigation_seq) {
+            continue;
+        }
+
+        ++processed;
+        target_tab->is_loading = false;
+        if (comp.result.is_err()) {
+            target_tab->status_message = "Fetch error: " + comp.result.error().message;
+            continue;
+        }
+
+        const auto& resp = comp.result.value();
+        target_tab->current_uri = resp.final_uri;
+        target_tab->address_input = resp.final_uri.canonical_str();
+        auto ingested = protocols::ingest_response(resp, buffer_store_);
+        if (ingested.is_err()) {
+            target_tab->status_message = "Ingest error";
+            continue;
+        }
+
+        auto& out = ingested.value();
+        if (link_store_ && out.document && !out.outbound_links.empty() && !target_tab->ephemeral_tor_session) {
+            std::vector<std::pair<core::SpanRef, std::pair<core::SpanRef, core::LinkType>>> links;
+            links.reserve(out.outbound_links.size());
+            for (const auto& ol : out.outbound_links) {
+                links.push_back({
+                    core::SpanRef{out.document->id(), ol.source_range.start_byte, ol.source_range.length()},
+                    {core::SpanRef{core::DocumentId{ol.target_canonical_uri}, 0, 0}, core::LinkType::Hyperlink}
+                });
+            }
+            (void)link_store_->replace_document_outbound_links(out.document->id(), links);
+        }
+
+        target_tab->status_message = "Loaded (" + out.detected_encoding + ")";
+        target_tab->attach_document(
+            std::move(out.document),
+            link_store_.get(),
+            out.inline_scripts,
+            settings_.run_page_scripts);
+    }
+    return processed;
+}
+
+bool Workspace::transclude_into_tab(
+    std::size_t target_pane_idx, std::size_t target_tab_idx, const core::SpanRef& foreign_span) {
+    if (target_pane_idx >= panes_.size() || target_tab_idx >= panes_[target_pane_idx].tabs().size()) {
+        return false;
+    }
+    auto& target_tab = panes_[target_pane_idx].tabs()[target_tab_idx];
+    if (!target_tab.document || !target_tab.document->is_mutable()) {
+        return false;
+    }
+
+    const std::uint32_t insert_pos = target_tab.document->byte_length();
+    if (target_tab.document->transclude(insert_pos, foreign_span).is_err()) {
+        return false;
+    }
+    (void)target_tab.document->insert_utf8(target_tab.document->byte_length(), "\n\n");
+    if (link_store_) {
+        (void)link_store_->save_xanadu_document(*target_tab.document);
+    }
+    target_tab.status_message = "Transcluded " + std::to_string(foreign_span.byte_length) + " bytes";
+    return true;
+}
+
+} // namespace xanadu::engine

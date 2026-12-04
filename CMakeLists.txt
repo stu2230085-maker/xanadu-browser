@@ -67,6 +67,7 @@ add_subdirectory(libs/net)
 add_subdirectory(libs/protocols)
 add_subdirectory(libs/layout)
 add_subdirectory(libs/js)
+add_subdirectory(libs/engine)
 
 # ---------------------------------------------------------------------------
 # Layer 6: src/ui/ (SDL3 + Dear ImGui v1.93.1-docking Desktop Browser Shell)
