@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <xanadu/privacy/stream_isolation.hpp>
 #include <xanadu/privacy/tor_policy.hpp>
 
 using namespace xanadu::privacy;
@@ -63,4 +64,26 @@ TEST_CASE("TorPolicyEngine routing matrix, Fail-Closed guarantees, and redirect 
               PrivacyError::DisallowedRedirectScheme);
         CHECK(engine.validate_redirect("https", "example.com", "https", "www.example.com", true).is_ok());
     }
+}
+
+TEST_CASE("StreamIsolationManager isolates credentials per tab/origin and rotates on NEWNYM") {
+    StreamIsolationManager mgr;
+    const auto tab1_a = mgr.credentials_for({1, "example.com"});
+    const auto tab1_a_repeat = mgr.credentials_for({1, "EXAMPLE.COM."});
+    const auto tab2_a = mgr.credentials_for({2, "example.com"});
+    const auto tab1_b = mgr.credentials_for({1, "other.org"});
+
+    CHECK(tab1_a.username == tab1_a_repeat.username);
+    CHECK(tab1_a.username != tab2_a.username);
+    CHECK(tab1_a.username != tab1_b.username);
+    CHECK(tab1_a.username.size() < 255);
+    CHECK(tab1_a.password.size() < 255);
+
+    const auto old_epoch = mgr.current_epoch();
+    const auto new_epoch = mgr.rotate_circuits();
+    CHECK(new_epoch == old_epoch + 1);
+
+    const auto tab1_a_rotated = mgr.credentials_for({1, "example.com"});
+    CHECK(tab1_a_rotated.password != tab1_a.password);
+    CHECK(tab1_a_rotated.epoch == new_epoch);
 }

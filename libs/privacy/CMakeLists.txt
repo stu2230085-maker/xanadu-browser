@@ -8,6 +8,7 @@ xanadu_add_library(
     DAG_RANK 25
     SOURCES
         src/tor_policy.cpp
+        src/stream_isolation.cpp
     PUBLIC_DEPS
         Xanadu::foundation
     PRIVATE_DEPS
