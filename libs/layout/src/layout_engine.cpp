@@ -2,9 +2,12 @@
 
 #include <xanadu/foundation/utf8.hpp>
 #include <xanadu/layout/line_breaker.hpp>
+#include "math_layout.hpp"
+#include "table_layout.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace xanadu::layout {
 
@@ -20,6 +23,31 @@ constexpr std::uint32_t kColQuoteBar   = 0x3FB984CC;
 constexpr std::uint32_t kColHighlight  = 0xE3B34144;
 constexpr std::uint32_t kColTransclude = 0x58A6FF28;
 constexpr std::uint32_t kColTransBar   = 0x58A6FFAA;
+constexpr std::uint32_t kColImgBg      = 0x161B22CC;
+constexpr std::uint32_t kColImgBorder  = 0x30363DFF;
+
+int parse_positive_int(std::optional<std::string_view> sv) {
+    if (!sv.has_value() || sv->empty()) return 0;
+    int val = 0;
+    for (char c : *sv) {
+        if (c >= '0' && c <= '9') {
+            val = val * 10 + (c - '0');
+            if (val > 8192) return 8192;
+        } else if (val > 0) {
+            break;
+        }
+    }
+    return val;
+}
+
+float parse_float_or(std::optional<std::string_view> sv, float fallback) {
+    if (!sv.has_value() || sv->empty()) return fallback;
+    std::string tmp(*sv);
+    char* end = nullptr;
+    const float v = std::strtof(tmp.c_str(), &end);
+    if (end == tmp.c_str() || !std::isfinite(v)) return fallback;
+    return v;
+}
 
 } // namespace
 
@@ -160,9 +188,44 @@ LayoutOutput LayoutEngine::layout_document(
         }
     }
 
+    // Collect top-level non-hidden Table annotations sorted by start_byte
+    std::vector<const core::StandoffAnnotation*> table_anns;
+    for (const auto* ann : all_anns) {
+        if (ann->kind == core::AnnotationKind::Table && !ann->hidden && !ann->range.empty()) {
+            table_anns.push_back(ann);
+        }
+    }
+    std::sort(table_anns.begin(), table_anns.end(),
+              [](const core::StandoffAnnotation* a, const core::StandoffAnnotation* b) {
+                  return a->range.start_byte < b->range.start_byte;
+              });
+    std::size_t next_table_idx = 0;
+
     // Iterate over newline-delimited logical paragraphs
     std::size_t line_start = 0;
     while (line_start <= full_text.size()) {
+        // Advance past any tables that already ended before line_start
+        while (next_table_idx < table_anns.size() &&
+               table_anns[next_table_idx]->range.end_byte <= line_start) {
+            ++next_table_idx;
+        }
+        // If this paragraph starts inside a Table, render the entire Table via 2-pass grid solver
+        if (next_table_idx < table_anns.size()) {
+            const auto* tbl = table_anns[next_table_idx];
+            if (line_start >= tbl->range.start_byte && line_start < tbl->range.end_byte) {
+                detail::layout_table(*tbl, all_anns, full_text, transcluded_ranges, measurer, config, cursor_y, out);
+                ++next_table_idx;
+                line_start = tbl->range.end_byte;
+                if (line_start < full_text.size() && full_text[line_start] == '\n') {
+                    ++line_start;
+                }
+                if (line_start > full_text.size()) {
+                    break;
+                }
+                continue;
+            }
+        }
+
         std::size_t nl = full_text.find('\n', line_start);
         const bool has_nl = (nl != std::string::npos);
         const std::size_t line_end = has_nl ? nl : full_text.size();
@@ -184,6 +247,9 @@ LayoutOutput LayoutEngine::layout_document(
         bool is_hidden = false;
         std::string marker;
         std::optional<core::AnnotationId> block_element_id;
+        const core::StandoffAnnotation* image_ann = nullptr;
+        const core::StandoffAnnotation* math_block_ann = nullptr;
+        const core::StandoffAnnotation* math_inline_ann = nullptr;
 
         std::vector<const core::StandoffAnnotation*> line_anns;
         for (const auto* ann : all_anns) {
@@ -202,6 +268,15 @@ LayoutOutput LayoutEngine::layout_document(
                 block_element_id = ann->id;
             }
             switch (ann->kind) {
+                case core::AnnotationKind::Image:
+                    if (image_ann == nullptr) image_ann = ann;
+                    break;
+                case core::AnnotationKind::MathBlock:
+                    if (math_block_ann == nullptr) math_block_ann = ann;
+                    break;
+                case core::AnnotationKind::MathInline:
+                    if (math_inline_ann == nullptr) math_inline_ann = ann;
+                    break;
                 case core::AnnotationKind::Heading:
                     block_color = kColHeading;
                     if (ann->level_or_depth <= 1) block_font = FontRole::Heading1;
@@ -246,7 +321,95 @@ LayoutOutput LayoutEngine::layout_document(
             }
         }
 
-        if (!is_hidden) {
+        if (!is_hidden && image_ann != nullptr) {
+            const float img_x = config.page_padding + indent_x;
+            const float avail_w = std::max(60.0f, content_width - indent_x);
+
+            core::NormalizedRect uv_crop{
+                std::clamp(parse_float_or(image_ann->get_attr("crop_x"), 0.0f), 0.0f, 1.0f),
+                std::clamp(parse_float_or(image_ann->get_attr("crop_y"), 0.0f), 0.0f, 1.0f),
+                1.0f,
+                1.0f
+            };
+            uv_crop.w = std::clamp(parse_float_or(image_ann->get_attr("crop_w"), 1.0f), 0.01f, 1.0f - uv_crop.x);
+            uv_crop.h = std::clamp(parse_float_or(image_ann->get_attr("crop_h"), 1.0f), 0.01f, 1.0f - uv_crop.y);
+
+            int nat_w = 0;
+            int nat_h = 0;
+            if (config.image_size_provider) {
+                if (const auto dim = config.image_size_provider(image_ann->href); dim.has_value()) {
+                    nat_w = dim->width;
+                    nat_h = dim->height;
+                }
+            }
+            if (nat_w <= 0 || nat_h <= 0) {
+                nat_w = parse_positive_int(image_ann->get_attr("width"));
+                nat_h = parse_positive_int(image_ann->get_attr("height"));
+            }
+            if (nat_w <= 0 || nat_h <= 0) {
+                nat_w = 320;
+                nat_h = 180;
+            }
+
+            float eff_w = std::max(24.0f, static_cast<float>(nat_w) * uv_crop.w);
+            float eff_h = std::max(24.0f, static_cast<float>(nat_h) * uv_crop.h);
+            const float max_h = std::max(60.0f, config.max_image_height);
+            if (eff_w > avail_w) {
+                const float scale = avail_w / eff_w;
+                eff_w *= scale;
+                eff_h *= scale;
+            }
+            if (eff_h > max_h) {
+                const float scale = max_h / eff_h;
+                eff_w *= scale;
+                eff_h *= scale;
+            }
+
+            const Rect img_rect{img_x, cursor_y, eff_w, eff_h};
+
+            ImageDrawItem item;
+            item.doc_rect = img_rect;
+            item.logical_range = image_ann->range;
+            item.image_uri = image_ann->href;
+            item.alt_text = image_ann->marker_or_note;
+            item.uv_crop = uv_crop;
+            item.annotation_id = image_ann->id;
+
+            const auto origin_doc_opt = image_ann->get_attr("origin_doc_id");
+            const bool is_transcluded_img = origin_doc_opt.has_value() && !origin_doc_opt->empty();
+            if (is_transcluded_img) {
+                item.transclusion_source = core::ImageSpanRef{
+                    core::DocumentId{std::string(*origin_doc_opt)},
+                    image_ann->href,
+                    uv_crop
+                };
+            }
+
+            out.decorations.push_back(DecorationItem{
+                img_rect,
+                kColImgBg,
+                is_transcluded_img ? kColTransBar : kColImgBorder,
+                is_transcluded_img ? 2.0f : 1.0f,
+                is_transcluded_img
+            });
+            out.span_rects.add_entry(SpanRectMap::Entry{
+                image_ann->range, img_rect, FontRole::Body, std::string(core::kObjectReplacementCharUtf8)
+            });
+            out.images.push_back(std::move(item));
+            cursor_y += eff_h + config.paragraph_gap;
+        } else if (!is_hidden && (math_block_ann != nullptr ||
+                                  (math_inline_ann != nullptr && math_inline_ann->range == para_range))) {
+            const auto* mann = math_block_ann != nullptr ? math_block_ann : math_inline_ann;
+            const bool is_block_math = (math_block_ann != nullptr);
+            const std::string_view tex = !mann->marker_or_note.empty()
+                ? std::string_view(mann->marker_or_note)
+                : para_sv;
+            const float text_x = config.page_padding + indent_x;
+            const float avail_w = std::max(60.0f, content_width - indent_x);
+            const auto mb = detail::layout_math_expression(
+                tex, mann->range, text_x, cursor_y, avail_w, measurer, out, is_block_math);
+            cursor_y += mb.height() + config.paragraph_gap;
+        } else if (!is_hidden) {
             const FontMetrics metrics = measurer.font_metrics(block_font);
             const float block_top_y = cursor_y;
             float marker_w = 0.0f;

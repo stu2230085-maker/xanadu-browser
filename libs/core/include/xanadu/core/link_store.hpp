@@ -31,6 +31,14 @@ struct LinkRecord {
     std::int64_t created_at_unix_ms{0};
 };
 
+struct ImageTransclusionRecord {
+    std::int64_t link_id{0};
+    DocumentId source_doc_id;
+    std::uint32_t source_offset{0};
+    ImageSpanRef target_image;
+    std::int64_t created_at_unix_ms{0};
+};
+
 // SQLite3-backed bidirectional link graph + persistent local xanadu:// document store.
 class LinkStore {
 public:
@@ -53,6 +61,16 @@ public:
     [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> get_forward_links(const DocumentId& source_doc) const;
     [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> get_backlinks(const DocumentId& target_doc) const;
     [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> get_backlinks_overlapping(const SpanRef& target_span) const;
+
+    // Rectangular image transclusion persistence (ImageSpanRef)
+    Result<std::int64_t, CoreError> put_image_transclusion(
+        const DocumentId& source_doc,
+        std::uint32_t source_offset,
+        const ImageSpanRef& target_image);
+    [[nodiscard]] Result<std::vector<ImageTransclusionRecord>, CoreError> get_image_transclusions_from(
+        const DocumentId& source_doc) const;
+    [[nodiscard]] Result<std::vector<ImageTransclusionRecord>, CoreError> get_image_backlinks(
+        const DocumentId& origin_doc) const;
 
     // Local xanadu:// synthesis note persistence (transactional with BufferStore snapshots + pieces + annotations).
     Result<std::monostate, CoreError> save_xanadu_document(const XanaduDocument& doc);

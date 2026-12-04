@@ -11,6 +11,7 @@ xanadu_add_library(
         Xanadu::core
         Xanadu::net
         Xanadu::search
+        Xanadu::media
         Xanadu::protocols
         Xanadu::layout
         Xanadu::js

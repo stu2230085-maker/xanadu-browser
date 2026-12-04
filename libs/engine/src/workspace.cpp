@@ -37,7 +37,8 @@ std::string extract_query_param(std::string_view query, std::string_view key) {
 Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
     : db_path_(std::move(db_path)),
       buffer_store_(std::make_shared<core::BufferStore>()),
-      privacy_manager_(std::make_shared<privacy::PrivacyManager>()) {
+      privacy_manager_(std::make_shared<privacy::PrivacyManager>()),
+      image_cache_(std::make_shared<media::ImageCache>()) {
 
     if (auto db_res = core::LinkStore::open(db_path_); db_res.is_ok()) {
         link_store_ = std::make_unique<core::LinkStore>(std::move(db_res.value()));
@@ -65,9 +66,20 @@ Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
 
     fetch_pool_ = std::make_unique<net::AsyncFetchPool>(
         fetch_workers, net::FetchOptions{}, privacy_manager_, tofu_store_);
+
+    image_worker_ = std::thread([this]() { image_worker_loop(); });
 }
 
 Workspace::~Workspace() {
+    {
+        std::lock_guard<std::mutex> lock(image_queue_mutex_);
+        image_worker_stop_ = true;
+    }
+    image_queue_cv_.notify_all();
+    if (image_worker_.joinable()) {
+        image_worker_.join();
+    }
+
     for (auto& pane : panes_) {
         for (auto& tab : pane.tabs()) {
             tab.active_stop_source.request_stop();
@@ -571,7 +583,8 @@ void Workspace::submit_gemini_input(std::size_t pane_idx, std::size_t tab_idx, s
     static constexpr char kHex[] = "0123456789ABCDEF";
     std::string encoded;
     encoded.reserve(input.size() * 2);
-    for (unsigned char c : input) {
+    for (char ch : input) {
+        const auto c = static_cast<unsigned char>(ch);
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
             c == '-' || c == '_' || c == '.' || c == '~') {
             encoded.push_back(static_cast<char>(c));
@@ -590,6 +603,14 @@ void Workspace::submit_gemini_input(std::size_t pane_idx, std::size_t tab_idx, s
 std::string Workspace::rotate_tor_circuits() {
     if (tofu_store_) {
         tofu_store_->clear_ephemeral_pins();
+    }
+    if (image_cache_) {
+        image_cache_->purge_ephemeral();
+        image_cache_epoch_.fetch_add(1, std::memory_order_relaxed);
+    }
+    {
+        std::lock_guard<std::mutex> lock(image_queue_mutex_);
+        image_attempted_uris_.clear();
     }
     if (!privacy_manager_) {
         return "PrivacyManager not initialized";
@@ -640,6 +661,116 @@ bool Workspace::transclude_into_tab(
     index_document_if_allowed(target_tab);
     target_tab.status_message = "Transcluded " + std::to_string(foreign_span.byte_length) + " bytes";
     return true;
+}
+
+bool Workspace::transclude_image_into_tab(
+    std::size_t target_pane_idx,
+    std::size_t target_tab_idx,
+    const core::ImageSpanRef& source_image,
+    std::string_view alt_text) {
+    if (source_image.empty()) {
+        return false;
+    }
+    if (target_pane_idx >= panes_.size() || target_tab_idx >= panes_[target_pane_idx].tabs().size()) {
+        return false;
+    }
+    auto& target_tab = panes_[target_pane_idx].tabs()[target_tab_idx];
+    if (!target_tab.document || !target_tab.document->is_mutable()) {
+        return false;
+    }
+
+    auto& doc = *target_tab.document;
+    const std::string existing = doc.text_all();
+    if (!existing.empty() && existing.back() != '\n') {
+        (void)doc.insert_utf8(doc.byte_length(), "\n");
+    }
+
+    const std::uint32_t anchor_start = doc.byte_length();
+    if (doc.insert_utf8(anchor_start, core::kObjectReplacementCharUtf8).is_err()) {
+        return false;
+    }
+    const std::uint32_t anchor_end = doc.byte_length();
+    (void)doc.insert_utf8(anchor_end, "\n\n");
+
+    core::StandoffAnnotation ann;
+    ann.range = core::LogicalRange{anchor_start, anchor_end};
+    ann.kind = core::AnnotationKind::Image;
+    ann.layer = core::AnnotationLayer::UserNotes;
+    ann.tag_name = "img";
+    ann.href = source_image.image_uri;
+    ann.marker_or_note = alt_text.empty() ? source_image.image_uri : std::string(alt_text);
+    ann.set_attr("origin_doc_id", source_image.origin_doc_id.value);
+    ann.set_attr("crop_x", std::to_string(source_image.crop.x));
+    ann.set_attr("crop_y", std::to_string(source_image.crop.y));
+    ann.set_attr("crop_w", std::to_string(source_image.crop.w));
+    ann.set_attr("crop_h", std::to_string(source_image.crop.h));
+    (void)doc.add_annotation(std::move(ann));
+
+    if (link_store_) {
+        (void)link_store_->save_xanadu_document(doc);
+        (void)link_store_->put_image_transclusion(doc.id(), anchor_start, source_image);
+    }
+    index_document_if_allowed(target_tab);
+    target_tab.status_message = "Transcluded image region (" + source_image.image_uri + ")";
+    return true;
+}
+
+layout::ImageSizeProvider Workspace::make_image_size_provider() const {
+    auto cache = image_cache_;
+    return [cache](std::string_view image_uri) -> std::optional<layout::ImageDimensionsHint> {
+        if (!cache) return std::nullopt;
+        const auto dims = cache->dimensions_of(image_uri);
+        if (!dims.has_value()) return std::nullopt;
+        return layout::ImageDimensionsHint{dims->width, dims->height};
+    };
+}
+
+void Workspace::request_image_load(const TabState& tab, std::string_view image_uri) {
+    if (!image_cache_ || image_uri.empty()) return;
+    if (image_cache_->dimensions_of(image_uri).has_value()) return;
+
+    auto parsed = net::parse_uri(image_uri);
+    if (parsed.is_err()) return;
+    const std::string canonical = parsed.value().canonical_str(false);
+
+    {
+        std::lock_guard<std::mutex> lock(image_queue_mutex_);
+        if (!image_attempted_uris_.insert(canonical).second) {
+            return; // Already queued or attempted
+        }
+        image_queue_.push_back(ImageFetchJob{
+            std::move(parsed.value()),
+            privacy::IsolationContext{tab.tab_id, tab.current_uri.host},
+            settings_.persist_tor_history
+        });
+    }
+    image_queue_cv_.notify_one();
+}
+
+void Workspace::image_worker_loop() {
+    net::Fetcher fetcher(net::FetchOptions{}, privacy_manager_, tofu_store_);
+    while (true) {
+        ImageFetchJob job;
+        {
+            std::unique_lock<std::mutex> lock(image_queue_mutex_);
+            image_queue_cv_.wait(lock, [this]() {
+                return image_worker_stop_ || !image_queue_.empty();
+            });
+            if (image_worker_stop_) {
+                return;
+            }
+            job = std::move(image_queue_.front());
+            image_queue_.pop_front();
+        }
+
+        if (image_cache_) {
+            const auto res = image_cache_->fetch_and_cache(
+                job.uri, fetcher, job.isolation, job.persist_tor);
+            if (res.is_ok()) {
+                image_cache_epoch_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
 }
 
 } // namespace xanadu::engine

@@ -48,7 +48,13 @@ enum class AnnotationKind : std::uint8_t {
     InlineCode,
     UserHighlight,
     UserNote,
-    LinkAnchor
+    LinkAnchor,
+    Table,
+    TableRow,
+    TableCell,
+    MathInline,
+    MathBlock,
+    Image
 };
 
 enum class SpanStickiness : std::uint8_t {

@@ -176,4 +176,65 @@ TEST_CASE("Workspace indexes ingested fixtures and serves xanadu://search?q=... 
     CHECK(ws.panes()[1].tabs()[0].selection_range->start_byte == hits[0].matched_span.byte_offset);
 }
 
+TEST_CASE("Workspace supports rectangular image transclusion, ImageSizeProvider, and Tor image purge") {
+    net::CurlGlobalGuard curl_guard;
+    const auto db_path = std::filesystem::temp_directory_path() / "xanadu_test_engine_img.sqlite3";
+    std::filesystem::remove(db_path);
+
+    engine::Workspace ws(db_path, 1);
+    ws.init_default_workspace();
+
+    // Put a synthetic 400x200 image into RAM ImageCache (and an ephemeral Tor image)
+    media::DecodedImage clearnet_img;
+    clearnet_img.width = 400;
+    clearnet_img.height = 200;
+    clearnet_img.rgba_pixels.assign(400 * 200 * 4, 0x80);
+    clearnet_img.ephemeral_tor = false;
+    ws.image_cache()->put("https://paper.example/fig1.png", std::move(clearnet_img));
+
+    media::DecodedImage onion_img;
+    onion_img.width = 16;
+    onion_img.height = 16;
+    onion_img.rgba_pixels.assign(16 * 16 * 4, 0xFF);
+    onion_img.ephemeral_tor = true;
+    ws.image_cache()->put("http://hidden.onion/secret.png", std::move(onion_img));
+
+    const core::DocumentId src_doc_id = ws.panes()[0].tabs()[0].document->id();
+    const core::ImageSpanRef src_crop{
+        src_doc_id,
+        "https://paper.example/fig1.png",
+        core::NormalizedRect{0.25f, 0.0f, 0.50f, 0.50f}
+    };
+
+    // Transclude cropped region into Pane 1's mutable xanadu:// note
+    REQUIRE(ws.transclude_image_into_tab(1, 0, src_crop, "Cropped Figure 1"));
+
+    // Verify LinkStore persisted the image transclusion
+    const auto stored = ws.link_store()->get_image_backlinks(src_doc_id);
+    REQUIRE(stored.is_ok());
+    REQUIRE(stored.value().size() == 1);
+    CHECK(stored.value()[0].target_image.image_uri == "https://paper.example/fig1.png");
+    CHECK(stored.value()[0].target_image.crop.w == doctest::Approx(0.50f));
+
+    // Verify TabState layout picks up real dimensions via Workspace::make_image_size_provider()
+    layout::FixedWidthTextMeasurer measurer;
+    auto& note_tab = ws.panes()[1].tabs()[0];
+    note_tab.ensure_layout_up_to_date(
+        ws.layout_engine(), measurer, 600.0f, ws.settings().layer_mask(), false,
+        ws.make_image_size_provider(), ws.image_cache_epoch());
+    REQUIRE(note_tab.layout_cache.images.size() == 1);
+    // 400x200 * (0.50 x 0.50) = 200x100
+    CHECK(note_tab.layout_cache.images[0].doc_rect.w == doctest::Approx(200.0f));
+    CHECK(note_tab.layout_cache.images[0].doc_rect.h == doctest::Approx(100.0f));
+    REQUIRE(note_tab.layout_cache.images[0].transclusion_source.has_value());
+
+    // Rotating Tor circuits must purge ephemeral Tor image while keeping clearnet image
+    (void)ws.rotate_tor_circuits();
+    CHECK(ws.image_cache()->get("http://hidden.onion/secret.png") == nullptr);
+    CHECK(ws.image_cache()->get("https://paper.example/fig1.png") != nullptr);
+
+    std::filesystem::remove(db_path);
+}
+
+
 
