@@ -165,6 +165,149 @@ void trim_trailing_space_before_newline(std::string& text) {
     }
 }
 
+std::string trim_ascii_ws(std::string_view sv) {
+    std::size_t b = 0;
+    std::size_t e = sv.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(sv[b])) != 0) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1])) != 0) --e;
+    return std::string(sv.substr(b, e - b));
+}
+
+int parse_clamped_colspan(std::string_view sv) {
+    int val = 0;
+    for (char c : sv) {
+        if (c >= '0' && c <= '9') {
+            val = val * 10 + (c - '0');
+            if (val > 16) return 16;
+        } else if (val > 0) {
+            break;
+        }
+    }
+    return std::clamp(val, 1, 16);
+}
+
+bool has_class_token(const std::vector<std::string>& classes, std::string_view needle) {
+    return std::any_of(classes.begin(), classes.end(), [&](const std::string& c) {
+        return c == needle;
+    });
+}
+
+// Collect direct element children of a DOM node.
+std::vector<lxb_dom_node_t*> element_children(lxb_dom_node_t* node) {
+    std::vector<lxb_dom_node_t*> out;
+    for (lxb_dom_node_t* c = node->first_child; c != nullptr; c = c->next) {
+        if (c->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string collect_text_content(lxb_dom_node_t* node, int depth = 0) {
+    if (node == nullptr || depth > 24) return {};
+    if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
+        auto* cd = lxb_dom_interface_character_data(node);
+        if (cd != nullptr && cd->data.data != nullptr && cd->data.length > 0) {
+            return std::string(reinterpret_cast<const char*>(cd->data.data), cd->data.length);
+        }
+        return {};
+    }
+    std::string out;
+    for (lxb_dom_node_t* c = node->first_child; c != nullptr; c = c->next) {
+        out += collect_text_content(c, depth + 1);
+    }
+    return out;
+}
+
+// Bounded-depth MathML -> normalized TeX converter (prefers <annotation encoding="application/x-tex">).
+std::string mathml_to_tex(lxb_dom_node_t* node, int depth = 0) {
+    if (node == nullptr || depth > 24) return {};
+    if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
+        auto* cd = lxb_dom_interface_character_data(node);
+        if (cd == nullptr || cd->data.data == nullptr || cd->data.length == 0) return {};
+        return trim_ascii_ws(std::string_view(reinterpret_cast<const char*>(cd->data.data), cd->data.length));
+    }
+    if (node->type != LXB_DOM_NODE_TYPE_ELEMENT) {
+        return {};
+    }
+
+    auto* el = lxb_dom_interface_element(node);
+    const std::string tag = to_lower_ascii(element_tag_name(el));
+
+    if (tag == "annotation") {
+        return {};
+    }
+    if (tag == "semantics") {
+        // Prefer embedded LaTeX annotation if present (Wikipedia / arXiv standard)
+        for (lxb_dom_node_t* c = node->first_child; c != nullptr; c = c->next) {
+            if (c->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+                auto* cel = lxb_dom_interface_element(c);
+                const std::string ctag = to_lower_ascii(element_tag_name(cel));
+                if (ctag == "annotation") {
+                    const auto enc = element_attr(cel, "encoding");
+                    if (enc.has_value() && to_lower_ascii(*enc).find("tex") != std::string::npos) {
+                        std::string raw_tex = trim_ascii_ws(collect_text_content(c, depth + 1));
+                        if (!raw_tex.empty()) return raw_tex;
+                    }
+                }
+            }
+        }
+    }
+    if (tag == "mi" || tag == "mn" || tag == "mo" || tag == "mtext") {
+        return trim_ascii_ws(collect_text_content(node, depth + 1));
+    }
+    if (tag == "mfrac") {
+        const auto kids = element_children(node);
+        if (kids.size() >= 2) {
+            return "\\frac{" + mathml_to_tex(kids[0], depth + 1) + "}{" +
+                   mathml_to_tex(kids[1], depth + 1) + "}";
+        }
+    }
+    if (tag == "msup") {
+        const auto kids = element_children(node);
+        if (kids.size() >= 2) {
+            return "{" + mathml_to_tex(kids[0], depth + 1) + "}^{" +
+                   mathml_to_tex(kids[1], depth + 1) + "}";
+        }
+    }
+    if (tag == "msub") {
+        const auto kids = element_children(node);
+        if (kids.size() >= 2) {
+            return "{" + mathml_to_tex(kids[0], depth + 1) + "}_{" +
+                   mathml_to_tex(kids[1], depth + 1) + "}";
+        }
+    }
+    if (tag == "msubsup") {
+        const auto kids = element_children(node);
+        if (kids.size() >= 3) {
+            return "{" + mathml_to_tex(kids[0], depth + 1) + "}_{" +
+                   mathml_to_tex(kids[1], depth + 1) + "}^{" +
+                   mathml_to_tex(kids[2], depth + 1) + "}";
+        }
+    }
+    if (tag == "msqrt") {
+        std::string inner;
+        for (lxb_dom_node_t* c = node->first_child; c != nullptr; c = c->next) {
+            inner += mathml_to_tex(c, depth + 1);
+        }
+        return "\\sqrt{" + inner + "}";
+    }
+
+    // Default container (<math>, <mrow>, <semantics>, <mstyle>, etc.)
+    std::string out;
+    for (lxb_dom_node_t* c = node->first_child; c != nullptr; c = c->next) {
+        const std::string part = mathml_to_tex(c, depth + 1);
+        if (!part.empty()) {
+            if (!out.empty() && std::isalnum(static_cast<unsigned char>(out.back())) != 0 &&
+                std::isalnum(static_cast<unsigned char>(part.front())) != 0) {
+                out.push_back(' ');
+            }
+            out += part;
+        }
+    }
+    return out;
+}
+
 struct DfsFrame {
     lxb_dom_node_t* node{nullptr};
     bool exiting{false};
@@ -174,6 +317,8 @@ struct DfsFrame {
     bool pushed_pre{false};
     bool pushed_list{false};
     bool is_block{false};
+    bool is_table_cell{false};
+    bool populate_math_note_on_exit{false};
 };
 
 } // namespace
@@ -282,8 +427,14 @@ Result<IngestOutput, IngestError> ingest_html(
         stack.pop_back();
 
         if (frame.exiting) {
-            if (frame.is_block) {
+            if (frame.is_table_cell) {
                 trim_trailing_space_before_newline(extracted_text);
+            }
+            if (frame.is_block) {
+                while (!extracted_text.empty() &&
+                       (extracted_text.back() == ' ' || extracted_text.back() == '\t')) {
+                    extracted_text.pop_back();
+                }
                 ensure_newline(extracted_text);
             }
             if (frame.pushed_pre && pre_depth > 0) {
@@ -295,9 +446,16 @@ Result<IngestOutput, IngestError> ingest_html(
             if (frame.created_annotation && frame.ann_index < pending_anns.size()) {
                 auto& ann = pending_anns[frame.ann_index];
                 ann.range.end_byte = static_cast<std::uint32_t>(extracted_text.size());
+                if (frame.populate_math_note_on_exit && ann.range.end_byte > ann.range.start_byte) {
+                    ann.marker_or_note = trim_ascii_ws(std::string_view(extracted_text).substr(
+                        ann.range.start_byte, ann.range.end_byte - ann.range.start_byte));
+                }
                 if (ann.kind == core::AnnotationKind::Link && !ann.href.empty() && !ann.range.empty()) {
                     outbound_links.push_back(OutboundHrefRecord{ann.range, ann.href});
                 }
+            }
+            if (frame.is_table_cell && extracted_text.size() < limits.max_text_bytes) {
+                extracted_text.push_back('\t');
             }
             continue;
         }
@@ -336,7 +494,7 @@ Result<IngestOutput, IngestError> ingest_html(
                 kids.push_back(c);
             }
             for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
-                stack.push_back(DfsFrame{*it, false, {}, false, 0, false, false, false});
+                stack.push_back(DfsFrame{*it, false, {}, false, 0, false, false, false, false, false});
             }
             continue;
         }
@@ -371,6 +529,99 @@ Result<IngestOutput, IngestError> ingest_html(
             continue;
         }
 
+        // <img>: anchor on a single U+FFFC (3 UTF-8 bytes) on its own line so UTF-8 boundaries and
+        // PieceTable/StandoffAnnotation edit rebasing remain invariant.
+        if (tag == "img") {
+            const auto src_opt = element_attr(el, "src");
+            if (src_opt.has_value() && !src_opt->empty()) {
+                trim_trailing_space_before_newline(extracted_text);
+                ensure_newline(extracted_text);
+                if (extracted_text.size() + core::kObjectReplacementCharUtf8.size() <= limits.max_text_bytes) {
+                    const auto start_byte = static_cast<std::uint32_t>(extracted_text.size());
+                    extracted_text.append(core::kObjectReplacementCharUtf8);
+                    const auto end_byte = static_cast<std::uint32_t>(extracted_text.size());
+                    ensure_newline(extracted_text);
+
+                    if (pending_anns.size() < limits.max_annotations) {
+                        core::StandoffAnnotation ann;
+                        ann.range = {start_byte, end_byte};
+                        ann.kind = core::AnnotationKind::Image;
+                        ann.layer = core::AnnotationLayer::Original;
+                        ann.tag_name = "img";
+                        if (const auto id_opt = element_attr(el, "id"); id_opt.has_value()) {
+                            ann.dom_id = std::string(*id_opt);
+                        }
+                        if (auto resolved = net::resolve_uri(effective_base, *src_opt); resolved.is_ok()) {
+                            ann.href = resolved.value().canonical_str(true);
+                        } else {
+                            ann.href = std::string(*src_opt);
+                        }
+                        if (const auto alt_opt = element_attr(el, "alt"); alt_opt.has_value() && !alt_opt->empty()) {
+                            ann.marker_or_note = std::string(*alt_opt);
+                        } else {
+                            ann.marker_or_note = std::string(*src_opt);
+                        }
+                        if (const auto w_opt = element_attr(el, "width"); w_opt.has_value() && !w_opt->empty()) {
+                            ann.set_attr("width", std::string(*w_opt));
+                        }
+                        if (const auto h_opt = element_attr(el, "height"); h_opt.has_value() && !h_opt->empty()) {
+                            ann.set_attr("height", std::string(*h_opt));
+                        }
+                        pending_anns.push_back(std::move(ann));
+                    } else if (!warned_anns) {
+                        warnings.push_back(IngestWarning::AnnotationLimitReached);
+                        warned_anns = true;
+                    }
+                } else if (!warned_text) {
+                    warnings.push_back(IngestWarning::TextLengthLimitReached);
+                    warned_text = true;
+                }
+            }
+            continue;
+        }
+
+        // <math>: convert MathML subtree into normalized TeX stored in marker_or_note + body text.
+        if (tag == "math") {
+            const auto display_opt = element_attr(el, "display");
+            const bool is_block_math =
+                display_opt.has_value() && to_lower_ascii(*display_opt) == "block";
+            if (is_block_math) {
+                trim_trailing_space_before_newline(extracted_text);
+                ensure_newline(extracted_text);
+            }
+            const std::string tex = mathml_to_tex(node);
+            if (!tex.empty()) {
+                const auto start_byte = static_cast<std::uint32_t>(extracted_text.size());
+                bool hit = false;
+                append_normalized_text(extracted_text, tex, true, limits.max_text_bytes, hit);
+                if (hit && !warned_text) {
+                    warnings.push_back(IngestWarning::TextLengthLimitReached);
+                    warned_text = true;
+                }
+                const auto end_byte = static_cast<std::uint32_t>(extracted_text.size());
+                if (is_block_math) {
+                    ensure_newline(extracted_text);
+                }
+                if (pending_anns.size() < limits.max_annotations) {
+                    core::StandoffAnnotation ann;
+                    ann.range = {start_byte, end_byte};
+                    ann.kind = is_block_math ? core::AnnotationKind::MathBlock
+                                             : core::AnnotationKind::MathInline;
+                    ann.layer = core::AnnotationLayer::Original;
+                    ann.tag_name = "math";
+                    ann.marker_or_note = tex;
+                    if (const auto id_opt = element_attr(el, "id"); id_opt.has_value()) {
+                        ann.dom_id = std::string(*id_opt);
+                    }
+                    pending_anns.push_back(std::move(ann));
+                } else if (!warned_anns) {
+                    warnings.push_back(IngestWarning::AnnotationLimitReached);
+                    warned_anns = true;
+                }
+            }
+            continue;
+        }
+
         const bool block = is_block_tag(tag);
         if (block) {
             trim_trailing_space_before_newline(extracted_text);
@@ -383,12 +634,17 @@ Result<IngestOutput, IngestError> ingest_html(
         const auto style_opt = element_attr(el, "style");
         const bool is_hidden = element_has_attr(el, "hidden") ||
             (style_opt.has_value() && inline_style_has_display_none(*style_opt));
+        const std::vector<std::string> parsed_classes =
+            class_opt.has_value() ? split_ws_tokens(*class_opt) : std::vector<std::string>{};
 
         std::optional<core::AnnotationKind> kind;
         std::uint8_t level = 0;
         std::string marker;
         bool pushed_pre = false;
         bool pushed_list = false;
+        bool is_table_cell = false;
+        bool populate_math_note = false;
+        std::optional<int> cell_colspan;
 
         if (tag == "h1") { kind = core::AnnotationKind::Heading; level = 1; }
         else if (tag == "h2") { kind = core::AnnotationKind::Heading; level = 2; }
@@ -399,7 +655,19 @@ Result<IngestOutput, IngestError> ingest_html(
         else if (tag == "p") { kind = core::AnnotationKind::Paragraph; }
         else if (tag == "pre") { kind = core::AnnotationKind::Preformatted; ++pre_depth; pushed_pre = true; }
         else if (tag == "blockquote") { kind = core::AnnotationKind::Blockquote; }
-        else if (tag == "ul") {
+        else if (tag == "table") { kind = core::AnnotationKind::Table; }
+        else if (tag == "tr") { kind = core::AnnotationKind::TableRow; }
+        else if (tag == "th" || tag == "td") {
+            kind = core::AnnotationKind::TableCell;
+            level = (tag == "th") ? 1 : 0;
+            is_table_cell = true;
+            if (const auto cs_opt = element_attr(el, "colspan"); cs_opt.has_value()) {
+                const int cs = parse_clamped_colspan(*cs_opt);
+                if (cs > 1) {
+                    cell_colspan = cs;
+                }
+            }
+        } else if (tag == "ul") {
             kind = core::AnnotationKind::List;
             list_stack.push_back(ListState{false, 0});
             pushed_list = true;
@@ -428,6 +696,13 @@ Result<IngestOutput, IngestError> ingest_html(
             kind = core::AnnotationKind::Emphasis;
         } else if (tag == "code") {
             kind = core::AnnotationKind::InlineCode;
+        } else if (has_class_token(parsed_classes, "math") ||
+                   has_class_token(parsed_classes, "math-inline") ||
+                   has_class_token(parsed_classes, "math-block")) {
+            const bool is_block_math = block || has_class_token(parsed_classes, "math-block");
+            kind = is_block_math ? core::AnnotationKind::MathBlock
+                                 : core::AnnotationKind::MathInline;
+            populate_math_note = true;
         } else if (is_chrome_tag(tag) || is_hidden || dom_id_opt.has_value() || class_opt.has_value()) {
             kind = core::AnnotationKind::Container;
         }
@@ -439,6 +714,8 @@ Result<IngestOutput, IngestError> ingest_html(
         exit_frame.pushed_pre = pushed_pre;
         exit_frame.pushed_list = pushed_list;
         exit_frame.is_block = block;
+        exit_frame.is_table_cell = is_table_cell;
+        exit_frame.populate_math_note_on_exit = populate_math_note;
 
         if (kind.has_value()) {
             if (pending_anns.size() < limits.max_annotations) {
@@ -455,8 +732,11 @@ Result<IngestOutput, IngestError> ingest_html(
                 if (dom_id_opt.has_value()) {
                     ann.dom_id = std::string(*dom_id_opt);
                 }
-                if (class_opt.has_value()) {
-                    ann.classes = split_ws_tokens(*class_opt);
+                if (!parsed_classes.empty()) {
+                    ann.classes = parsed_classes;
+                }
+                if (cell_colspan.has_value()) {
+                    ann.set_attr("colspan", std::to_string(*cell_colspan));
                 }
                 if (href_opt.has_value()) {
                     if (auto resolved = net::resolve_uri(effective_base, *href_opt); resolved.is_ok()) {
@@ -486,7 +766,7 @@ Result<IngestOutput, IngestError> ingest_html(
             kids.push_back(c);
         }
         for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
-            stack.push_back(DfsFrame{*it, false, {}, false, 0, false, false, false});
+            stack.push_back(DfsFrame{*it, false, {}, false, 0, false, false, false, false, false});
         }
     }
 

@@ -244,3 +244,64 @@ TEST_CASE("RSS 2.0 and Atom 1.0 XML feeds convert into navigable XanaduDocuments
     }
 }
 
+TEST_CASE("HTML ingest extracts <img> (U+FFFC), <table> with colspan, and <math>/TeX") {
+    auto store = std::make_shared<core::BufferStore>();
+    const auto html_bytes = read_fixture_bytes("table_math_img.html");
+    const std::string_view html(reinterpret_cast<const char*>(html_bytes.data()), html_bytes.size());
+    const auto uri = net::parse_uri("https://paper.example/articles/xanadu.html").value();
+
+    auto out_res = ingest::ingest_html(uri, html, store);
+    REQUIRE(out_res.is_ok());
+    const auto& doc = *out_res.value().document;
+
+    int images = 0, tables = 0, rows = 0, cells = 0, header_cells = 0, math_inline = 0, math_block = 0;
+    bool saw_colspan2 = false;
+    std::string img_href;
+    std::string img_anchor_text;
+    std::string block_tex;
+    std::string inline_mathml_tex;
+
+    for (const auto* ann : doc.annotations().all_live()) {
+        switch (ann->kind) {
+            case core::AnnotationKind::Image:
+                ++images;
+                img_href = ann->href;
+                img_anchor_text = doc.text_slice(ann->range).value();
+                CHECK(ann->marker_or_note == "Xanadu Architecture Diagram");
+                CHECK(ann->get_attr("width").value_or("") == "640");
+                CHECK(ann->get_attr("height").value_or("") == "360");
+                break;
+            case core::AnnotationKind::Table: ++tables; break;
+            case core::AnnotationKind::TableRow: ++rows; break;
+            case core::AnnotationKind::TableCell:
+                ++cells;
+                if (ann->level_or_depth == 1) ++header_cells;
+                if (ann->get_attr("colspan").value_or("") == "2") saw_colspan2 = true;
+                break;
+            case core::AnnotationKind::MathInline:
+                ++math_inline;
+                if (ann->tag_name == "math") inline_mathml_tex = ann->marker_or_note;
+                break;
+            case core::AnnotationKind::MathBlock:
+                ++math_block;
+                block_tex = ann->marker_or_note;
+                break;
+            default: break;
+        }
+    }
+
+    CHECK(images == 1);
+    CHECK(img_href == "https://paper.example/articles/figures/diagram.png");
+    CHECK(img_anchor_text == core::kObjectReplacementCharUtf8);
+    CHECK(tables == 1);
+    CHECK(rows == 2);
+    CHECK(cells == 5);
+    CHECK(header_cells == 2);
+    CHECK(saw_colspan2);
+    CHECK(math_inline == 2);
+    CHECK(math_block == 1);
+    CHECK(inline_mathml_tex.find("\\frac{a+b}{\\sqrt{c}}") != std::string::npos);
+    CHECK(block_tex.find("\\sum_{i=1}^{n}") != std::string::npos);
+}
+
+
