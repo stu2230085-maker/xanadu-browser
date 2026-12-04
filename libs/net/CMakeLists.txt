@@ -21,3 +21,12 @@ xanadu_add_test(
         Xanadu::net
     WITH_FIXTURES
 )
+
+xanadu_add_test(
+    NAME test_net_tor
+    SOURCES
+        tests/test_net_tor.cpp
+    DEPS
+        Xanadu::net
+        xanadu_test_support
+)

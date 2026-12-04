@@ -1,5 +1,6 @@
 add_library(xanadu_test_support STATIC
     src/mock_tor_control_server.cpp
+    src/mock_socks5_server.cpp
 )
 target_include_directories(xanadu_test_support PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
