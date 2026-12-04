@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Xanadu Research RSS</title>
+    <description>Lightweight hypertext &amp; privacy updates</description>
+    <item>
+      <title>Transclusion Architecture</title>
+      <link>https://example.org/posts/transclusion</link>
+      <pubDate>Thu, 04 Dec 2026 10:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Zero-copy <b>PieceTable</b> references across protocols.</p>]]></description>
+    </item>
+    <item>
+      <title>Gemini TOFU &amp; Tor</title>
+      <link>/posts/gemini-tofu</link>
+      <pubDate>Thu, 04 Dec 2026 11:00:00 GMT</pubDate>
+      <description>Connecting safely via socks5h:// with zero DNS leaks.</description>
+    </item>
+  </channel>
+</rss>

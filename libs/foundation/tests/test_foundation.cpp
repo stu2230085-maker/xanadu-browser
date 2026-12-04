@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <xanadu/foundation/base64.hpp>
 #include <xanadu/foundation/config.hpp>
 #include <xanadu/foundation/crypto_sha256.hpp>
 #include <xanadu/foundation/event_bus.hpp>
@@ -74,3 +75,25 @@ TEST_CASE("Foundation UTF-8 helpers, ConfigStore, and EventBus") {
     bus.publish(PingEvent{10});
     CHECK(received == 42);
 }
+
+TEST_CASE("Base64 RFC 4648 round-trip and X.509 PEM-to-DER SHA-256 extraction") {
+    const std::string raw = "Xanadu Gemini TOFU cert payload!";
+    const std::span<const std::uint8_t> raw_bytes(
+        reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size());
+    const std::string b64 = xanadu::foundation::base64_encode(raw_bytes);
+    const auto decoded = xanadu::foundation::base64_decode(b64);
+    REQUIRE(decoded.has_value());
+    CHECK(std::string(decoded->begin(), decoded->end()) == raw);
+
+    CHECK_FALSE(xanadu::foundation::base64_decode("!!!invalid").has_value());
+
+    const std::string pem =
+        "Cert:-----BEGIN CERTIFICATE-----\n" + b64 + "\n-----END CERTIFICATE-----\n";
+    const auto der = xanadu::foundation::extract_pem_certificate_der(pem);
+    REQUIRE(der.has_value());
+    CHECK(*der == std::vector<std::uint8_t>(raw_bytes.begin(), raw_bytes.end()));
+    const auto fp = xanadu::foundation::crypto::to_hex_lower(
+        xanadu::foundation::crypto::sha256(*der));
+    CHECK(fp.size() == 64);
+}
+

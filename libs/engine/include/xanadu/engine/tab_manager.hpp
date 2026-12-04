@@ -6,6 +6,7 @@
 #include <xanadu/js/js_runtime.hpp>
 #include <xanadu/layout/bridge_geometry.hpp>
 #include <xanadu/layout/layout_engine.hpp>
+#include <xanadu/net/tofu_store.hpp>
 #include <xanadu/net/uri.hpp>
 
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace xanadu::engine {
@@ -47,6 +49,11 @@ struct TabState {
     std::optional<std::uint32_t> selection_anchor;
     std::optional<core::LogicalRange> selection_range;
     std::string note_append_input;
+
+    // Gemini TOFU mismatch warning & status 10/11 input prompt state
+    std::optional<net::TofuCheckResult> pending_tofu_mismatch;
+    std::optional<std::pair<int, std::string>> pending_gemini_input;
+    std::string gemini_input_buf;
 
     void ensure_layout_up_to_date(
         const layout::LayoutEngine& engine,

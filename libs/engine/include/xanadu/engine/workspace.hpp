@@ -81,6 +81,13 @@ public:
     void open_search_view(std::size_t pane_idx, std::size_t tab_idx, std::string_view query);
     void open_search_hit(std::size_t pane_idx, const search::SearchHit& hit);
 
+    // Gemini TOFU & Input controls
+    [[nodiscard]] const std::shared_ptr<net::TofuCertStore>& tofu_store() const noexcept {
+        return tofu_store_;
+    }
+    void approve_tofu_and_reload(std::size_t pane_idx, std::size_t tab_idx);
+    void submit_gemini_input(std::size_t pane_idx, std::size_t tab_idx, std::string_view input);
+
     // Tor / Privacy controls
     [[nodiscard]] const std::shared_ptr<privacy::PrivacyManager>& privacy_manager() const noexcept {
         return privacy_manager_;
@@ -105,6 +112,7 @@ private:
     std::filesystem::path db_path_;
     std::shared_ptr<core::BufferStore> buffer_store_;
     std::shared_ptr<privacy::PrivacyManager> privacy_manager_;
+    std::shared_ptr<net::TofuCertStore> tofu_store_;
     std::unique_ptr<core::LinkStore> link_store_;
     std::unique_ptr<SessionStore> session_store_;
     std::unique_ptr<search::SearchIndex> search_index_;

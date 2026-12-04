@@ -30,13 +30,15 @@ public:
     explicit AsyncFetchPool(
         std::size_t worker_count = 2,
         FetchOptions default_opts = {},
-        std::shared_ptr<privacy::PrivacyManager> privacy_mgr = nullptr);
+        std::shared_ptr<privacy::PrivacyManager> privacy_mgr = nullptr,
+        std::shared_ptr<TofuCertStore> tofu_store = nullptr);
     ~AsyncFetchPool();
 
     AsyncFetchPool(const AsyncFetchPool&) = delete;
     AsyncFetchPool& operator=(const AsyncFetchPool&) = delete;
 
     void set_privacy_manager(std::shared_ptr<privacy::PrivacyManager> privacy_mgr);
+    void set_tofu_store(std::shared_ptr<TofuCertStore> tofu_store);
 
     void enqueue(FetchRequest request);
 

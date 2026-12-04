@@ -3,14 +3,18 @@ xanadu_add_library(
     DAG_RANK 30
     SOURCES
         src/uri.cpp
+        src/tofu_store.cpp
+        src/gemini_client.cpp
         src/fetcher.cpp
         src/async_fetch_pool.cpp
     PUBLIC_DEPS
         Xanadu::foundation
+        Xanadu::core
         Xanadu::privacy
         Threads::Threads
     PRIVATE_DEPS
         CURL::libcurl
+        ${XANADU_SQLITE3_TARGET}
 )
 
 xanadu_add_test(
@@ -29,4 +33,12 @@ xanadu_add_test(
     DEPS
         Xanadu::net
         xanadu_test_support
+)
+
+xanadu_add_test(
+    NAME test_net_gemini
+    SOURCES
+        tests/test_net_gemini.cpp
+    DEPS
+        Xanadu::net
 )

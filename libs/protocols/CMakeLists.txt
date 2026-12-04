@@ -5,6 +5,8 @@ xanadu_add_library(
         src/encoding_normalizer.cpp
         src/html_ingest.cpp
         src/gopher_ingest.cpp
+        src/gemtext_ingest.cpp
+        src/feed_ingest.cpp
         src/ingest_router.cpp
     PUBLIC_DEPS
         Xanadu::core

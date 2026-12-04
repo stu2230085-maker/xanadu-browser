@@ -1,0 +1,17 @@
+# Xanadu Gemini Capsule
+
+Welcome to the lightweight Gemini hypertext capsule.
+
+## Reading List
+=> /docs/spec.gmi Technical Specification
+=> https://example.org/xanadu Project Xanadu Reference
+
+* Zero tracking scripts
+* Mandatory TLS with TOFU
+
+> Everything is deeply intertwingled.
+
+```cpp
+// Preserved preformatted block
+int main() { return 0; }
+```

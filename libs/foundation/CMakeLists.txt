@@ -9,6 +9,7 @@ xanadu_add_library(
     SOURCES
         src/utf8.cpp
         src/crypto_sha256.cpp
+        src/base64.cpp
         src/config.cpp
     PRIVATE_DEPS
         ${_foundation_private_libs}

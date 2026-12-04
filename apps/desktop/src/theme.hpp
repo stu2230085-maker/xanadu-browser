@@ -33,6 +33,8 @@ struct ProtocolBadgeStyle {
         case net::Scheme::Gopher:
         case net::Scheme::Gophers:
             return {"GOPHER", ImVec4(0.55f, 0.39f, 0.10f, 1.0f), ImVec4(1.00f, 0.95f, 0.80f, 1.0f)}; // Amber
+        case net::Scheme::Gemini:
+            return {"GEMINI", ImVec4(0.14f, 0.42f, 0.52f, 1.0f), ImVec4(0.84f, 0.98f, 1.00f, 1.0f)}; // Deep Teal
         case net::Scheme::Xanadu:
             return {"XANADU", ImVec4(0.12f, 0.38f, 0.62f, 1.0f), ImVec4(0.86f, 0.96f, 1.00f, 1.0f)}; // Cyan
         case net::Scheme::File:

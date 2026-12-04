@@ -213,6 +213,45 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         ImGui::TextDisabled("(Loading...)");
     }
 
+    if (tab->pending_tofu_mismatch.has_value()) {
+        const auto& mm = *tab->pending_tofu_mismatch;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.32f, 0.10f, 0.10f, 1.0f));
+        ImGui::BeginChild("##TofuWarning", ImVec2(0.0f, 92.0f), ImGuiChildFlags_Borders);
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.72f, 1.0f),
+            "WARNING: Gemini TOFU certificate changed for %s:%u",
+            mm.observed.host.c_str(), mm.observed.port);
+        if (mm.expected.has_value()) {
+            ImGui::TextDisabled("Pinned:   %.32s...", mm.expected->fingerprint_sha256.c_str());
+        }
+        ImGui::TextDisabled("Observed: %.32s...", mm.observed.fingerprint_sha256.c_str());
+        if (ImGui::Button("Trust New Certificate & Reload")) {
+            workspace_.approve_tofu_and_reload(pane_idx, pane.active_tab_index());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Dismiss")) {
+            tab->pending_tofu_mismatch.reset();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+    }
+
+    if (tab->pending_gemini_input.has_value()) {
+        const auto& [status_code, prompt] = *tab->pending_gemini_input;
+        ImGui::TextWrapped("Gemini Input (%d): %s", status_code, prompt.c_str());
+        char input_buf[512];
+        copy_to_buf(input_buf, sizeof(input_buf), tab->gemini_input_buf);
+        const ImGuiInputTextFlags flags = ImGuiInputTextFlags_EnterReturnsTrue |
+            (status_code == 11 ? ImGuiInputTextFlags_Password : 0);
+        ImGui::SetNextItemWidth(-70.0f);
+        const bool submitted = ImGui::InputText("##GemInput", input_buf, sizeof(input_buf), flags);
+        tab->gemini_input_buf = input_buf;
+        ImGui::SameLine();
+        if (submitted || ImGui::Button("Submit")) {
+            workspace_.submit_gemini_input(pane_idx, pane.active_tab_index(), tab->gemini_input_buf);
+            if (is_active_pane) sync_omnibar_from_active_tab();
+        }
+    }
+
     if (tab->selection_range.has_value() && tab->document) {
         ImGui::SameLine();
         ImGui::SmallButton("Drag Transclusion");

@@ -129,6 +129,20 @@ CREATE TRIGGER IF NOT EXISTS trg_search_docs_au AFTER UPDATE ON search_docs BEGI
 END;
 )SQL";
 
+// v2 -> v3: Phase 3B Gemini TOFU certificate pinning table (clearnet or opted-in only)
+constexpr const char* kMigrateV3TofuSql = R"SQL(
+CREATE TABLE IF NOT EXISTS tofu_certs (
+    host               TEXT    NOT NULL,
+    port               INTEGER NOT NULL,
+    fingerprint_sha256 TEXT    NOT NULL,
+    subject            TEXT    NOT NULL,
+    first_seen_ms      INTEGER NOT NULL,
+    last_seen_ms       INTEGER NOT NULL,
+    expires_at         TEXT    NOT NULL,
+    PRIMARY KEY (host, port)
+);
+)SQL";
+
 bool set_user_version(sqlite3* db, int version) noexcept {
     const std::string sql = "PRAGMA user_version = " + std::to_string(version) + ";";
     return exec_sql(db, sql.c_str());
@@ -218,6 +232,13 @@ Result<int, CoreError> SchemaMigrator::migrate(sqlite3* db) {
             return rollback();
         }
         ver = 2;
+    }
+
+    if (ver < 3) {
+        if (!exec_sql(db, kMigrateV3TofuSql) || !set_user_version(db, 3)) {
+            return rollback();
+        }
+        ver = 3;
     }
 
     if (!exec_sql(db, "COMMIT;")) {
