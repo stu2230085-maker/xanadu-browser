@@ -34,3 +34,11 @@ xanadu_add_test(
         Xanadu::net
         xanadu_test_support
 )
+
+xanadu_add_test(
+    NAME test_net_gemini
+    SOURCES
+        tests/test_net_gemini.cpp
+    DEPS
+        Xanadu::net
+)
