@@ -1,6 +1,6 @@
-#include "ingest/encoding_normalizer.hpp"
+#include <xanadu/protocols/encoding_normalizer.hpp>
 
-#include "core/utf8.hpp"
+#include <xanadu/foundation/utf8.hpp>
 
 #include <lexbor/encoding/encoding.h>
 

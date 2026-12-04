@@ -1,14 +1,14 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include "core/buffer_store.hpp"
-#include "core/utf8.hpp"
-#include "ingest/encoding_normalizer.hpp"
-#include "ingest/gopher_ingest.hpp"
-#include "ingest/html_ingest.hpp"
-#include "ingest/ingest_router.hpp"
-#include "net/fetcher.hpp"
-#include "net/uri.hpp"
+#include <xanadu/core/buffer_store.hpp>
+#include <xanadu/foundation/utf8.hpp>
+#include <xanadu/protocols/encoding_normalizer.hpp>
+#include <xanadu/protocols/gopher_ingest.hpp>
+#include <xanadu/protocols/html_ingest.hpp>
+#include <xanadu/protocols/ingest_router.hpp>
+#include <xanadu/net/fetcher.hpp>
+#include <xanadu/net/uri.hpp>
 
 #include <algorithm>
 #include <filesystem>

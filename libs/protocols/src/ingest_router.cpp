@@ -1,8 +1,8 @@
-#include "ingest/ingest_router.hpp"
+#include <xanadu/protocols/ingest_router.hpp>
 
-#include "ingest/encoding_normalizer.hpp"
-#include "ingest/gopher_ingest.hpp"
-#include "ingest/html_ingest.hpp"
+#include <xanadu/protocols/encoding_normalizer.hpp>
+#include <xanadu/protocols/gopher_ingest.hpp>
+#include <xanadu/protocols/html_ingest.hpp>
 
 namespace xanadu::ingest {
 

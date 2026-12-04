@@ -1,6 +1,6 @@
-#include "ingest/html_ingest.hpp"
+#include <xanadu/protocols/html_ingest.hpp>
 
-#include "core/utf8.hpp"
+#include <xanadu/foundation/utf8.hpp>
 
 #include <lexbor/dom/interfaces/attr.h>
 #include <lexbor/dom/interfaces/character_data.h>

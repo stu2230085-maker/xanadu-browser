@@ -1,4 +1,4 @@
-#include "ingest/gopher_ingest.hpp"
+#include <xanadu/protocols/gopher_ingest.hpp>
 
 #include <charconv>
 #include <string>

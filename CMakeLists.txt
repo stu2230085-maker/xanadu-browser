@@ -64,27 +64,7 @@ endif()
 
 add_subdirectory(libs/core)
 add_subdirectory(libs/net)
-
-# ---------------------------------------------------------------------------
-# Layer 3: src/ingest/ (Headless HTML5 [lexbor] + Gopher RFC 1436 normalizer)
-# ---------------------------------------------------------------------------
-add_library(xanadu_ingest STATIC
-    src/ingest/encoding_normalizer.cpp
-    src/ingest/html_ingest.cpp
-    src/ingest/gopher_ingest.cpp
-    src/ingest/ingest_router.cpp
-)
-target_include_directories(xanadu_ingest PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(xanadu_ingest
-    PUBLIC
-        xanadu_core
-        xanadu_net
-        xanadu_compiler_flags
-    PRIVATE
-        ${XANADU_LEXBOR_TARGET}
-)
+add_subdirectory(libs/protocols)
 
 # ---------------------------------------------------------------------------
 # Layer 4: src/js/ (Sandboxed QuickJS-ng v0.18.0+ - zero OS libc / zero UI)
@@ -194,7 +174,7 @@ if(XANADU_BUILD_UI)
     target_link_libraries(xanadu-browser PRIVATE
         xanadu_net
         xanadu_core
-        xanadu_ingest
+        Xanadu::protocols
         xanadu_js
         xanadu_layout
         xanadu_imgui
@@ -219,19 +199,6 @@ target_link_libraries(xanadu-fetch PRIVATE
 # Legacy Unit Tests (migrated per module into libs/*/tests/)
 # ---------------------------------------------------------------------------
 if(XANADU_BUILD_TESTS)
-    add_executable(test_ingest
-        tests/test_ingest.cpp
-    )
-    target_link_libraries(test_ingest PRIVATE
-        xanadu_ingest
-        doctest::doctest
-        xanadu_compiler_flags
-    )
-    target_compile_definitions(test_ingest PRIVATE
-        XANADU_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-    )
-    add_test(NAME test_ingest COMMAND test_ingest)
-
     add_executable(test_layout
         tests/test_layout.cpp
     )
@@ -247,7 +214,7 @@ if(XANADU_BUILD_TESTS)
     )
     target_link_libraries(test_js PRIVATE
         xanadu_js
-        xanadu_ingest
+        Xanadu::protocols
         doctest::doctest
         xanadu_compiler_flags
     )
@@ -263,7 +230,7 @@ if(XANADU_BUILD_TESTS)
         tests/test_e2e_workflow.cpp
     )
     target_link_libraries(test_e2e_workflow PRIVATE
-        xanadu_ingest
+        Xanadu::protocols
         xanadu_layout
         doctest::doctest
         xanadu_compiler_flags
