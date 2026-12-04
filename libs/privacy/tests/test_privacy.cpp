@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <xanadu/privacy/persistence_guard.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
 #include <xanadu/privacy/stream_isolation.hpp>
 #include <xanadu/privacy/tor_control_client.hpp>
@@ -211,4 +212,28 @@ TEST_CASE("PrivacyManager coordinates tracker blocking, stream isolation, and NE
     CHECK(st.requests_tor == 2);
     CHECK(st.newnym_rotations == 1);
 }
+
+TEST_CASE("PersistenceGuard blocks disk writes for ephemeral Tor and .onion unless opted in") {
+    DocumentPrivacyContext clearnet;
+    clearnet.canonical_uri = "https://example.org/doc";
+    clearnet.host = "example.org";
+    CHECK(PersistenceGuard::evaluate(clearnet) == StorageScope::PersistentDisk);
+    CHECK(PersistenceGuard::allow_disk_write(clearnet));
+
+    DocumentPrivacyContext onion;
+    onion.canonical_uri = "http://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/";
+    onion.host = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
+    CHECK(PersistenceGuard::evaluate(onion) == StorageScope::EphemeralMemoryOnly);
+    CHECK_FALSE(PersistenceGuard::allow_disk_write(onion));
+
+    DocumentPrivacyContext tor_clearnet = clearnet;
+    tor_clearnet.routed_via_tor = true;
+    CHECK(PersistenceGuard::evaluate(tor_clearnet) == StorageScope::EphemeralMemoryOnly);
+    CHECK_FALSE(PersistenceGuard::allow_disk_write(tor_clearnet));
+
+    onion.user_opted_in_tor_persistence = true;
+    CHECK(PersistenceGuard::evaluate(onion) == StorageScope::PersistentDisk);
+    CHECK(PersistenceGuard::allow_disk_write(onion));
+}
+
 
