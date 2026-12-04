@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <base href="https://en.wikipedia.org/wiki/Project_Xanadu">
+  <title>Project Xanadu - テスト記事</title>
+</head>
+<body>
+  <nav id="top-nav"><a href="/wiki/Main_Page">Home</a></nav>
+  <main>
+    <h1 id="headline" class="title primary">Project Xanadu の設計思想</h1>
+    <p>テッド・ネルソンが提唱した<strong>トランスクルージョン</strong>は、<a href="/wiki/Transclusion">元の文書</a>を複製せずに参照する仕組みである。</p>
+    <blockquote>原文を壊さずに双方向リンクを張る。</blockquote>
+    <ul>
+      <li>一意な <code>SpanRef</code> アドレス</li>
+      <li>スタンドオフ装飾レイヤ</li>
+    </ul>
+    <pre>span = { doc_id, offset, length };</pre>
+    <div id="secret" style="display: none">Hidden Text</div>
+  </main>
+  <script>console.log("xanadu-ready");</script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include "core/buffer_store.hpp"
+#include "core/utf8.hpp"
+#include "ingest/encoding_normalizer.hpp"
+#include "ingest/gopher_ingest.hpp"
+#include "ingest/html_ingest.hpp"
+#include "ingest/ingest_router.hpp"
+#include "net/fetcher.hpp"
+#include "net/uri.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using namespace xanadu;
+
+namespace {
+
+std::vector<std::uint8_t> read_fixture_bytes(std::string_view name) {
+    const std::filesystem::path p = std::filesystem::path(XANADU_FIXTURES_DIR) / name;
+    std::ifstream ifs(p, std::ios::binary);
+    REQUIRE(ifs.good());
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+}
+
+} // namespace
+
+TEST_CASE("HTML5 ingest extracts UTF-8 text, standoff annotations, resolved links, and inline scripts") {
+    auto store = std::make_shared<core::BufferStore>();
+    net::FetchResponse resp;
+    resp.final_uri = net::parse_uri("https://example.org/mirror/xanadu.html").value();
+    resp.mime_type = "text/html";
+    resp.raw_bytes = read_fixture_bytes("wiki_article.html");
+
+    auto out_res = ingest::ingest_response(resp, store);
+    REQUIRE(out_res.is_ok());
+    const auto& out = out_res.value();
+    const auto& doc = *out.document;
+
+    CHECK(doc.title() == "Project Xanadu - テスト記事");
+    CHECK(doc.origin_kind() == core::DocumentOriginKind::WebHtml);
+    const std::string text = doc.text_all();
+    CHECK(core::utf8::is_valid(text));
+    CHECK(text.find("Project Xanadu の設計思想") != std::string::npos);
+    CHECK(text.find("トランスクルージョン") != std::string::npos);
+    CHECK(text.find("console.log") == std::string::npos); // <script> must not leak into body text
+
+    // Heading id + classes
+    auto h1_id = doc.annotations().find_by_dom_id("headline");
+    REQUIRE(h1_id.has_value());
+    const auto* h1 = doc.annotations().get(*h1_id);
+    REQUIRE(h1 != nullptr);
+    CHECK(h1->kind == core::AnnotationKind::Heading);
+    CHECK(h1->level_or_depth == 1);
+    CHECK(h1->has_class("primary"));
+
+    // display:none element preserved in annotations as hidden=true
+    auto secret_id = doc.annotations().find_by_dom_id("secret");
+    REQUIRE(secret_id.has_value());
+    CHECK(doc.annotations().get(*secret_id)->hidden);
+
+    // Chrome <nav> tagged is_chrome=true
+    auto nav_id = doc.annotations().find_by_dom_id("top-nav");
+    REQUIRE(nav_id.has_value());
+    CHECK(doc.annotations().get(*nav_id)->is_chrome);
+
+    // Outbound links resolved against <base href="https://en.wikipedia.org/wiki/Project_Xanadu">
+    REQUIRE(out.outbound_links.size() == 2);
+    CHECK(out.outbound_links[0].target_canonical_uri == "https://en.wikipedia.org/wiki/Main_Page");
+    CHECK(out.outbound_links[1].target_canonical_uri == "https://en.wikipedia.org/wiki/Transclusion");
+
+    // Inline script extracted
+    REQUIRE(out.inline_scripts.size() == 1);
+    CHECK(out.inline_scripts[0].find("xanadu-ready") != std::string::npos);
+}
+
+TEST_CASE("Gophermap (RFC 1436) converts into the exact same XanaduDocument schema") {
+    auto store = std::make_shared<core::BufferStore>();
+    net::FetchResponse resp;
+    resp.final_uri = net::parse_uri("gopher://gopher.floodgap.com/").value();
+    resp.mime_type = "text/gopher-menu";
+    resp.raw_bytes = read_fixture_bytes("floodgap_style.gophermap");
+
+    auto out_res = ingest::ingest_response(resp, store);
+    REQUIRE(out_res.is_ok());
+    const auto& out = out_res.value();
+    const auto& doc = *out.document;
+
+    CHECK(doc.origin_kind() == core::DocumentOriginKind::GopherMenu);
+    const std::string text = doc.text_all();
+    CHECK(text.find("Gopherpedia Index") != std::string::npos);
+    CHECK(text.find("Project Xanadu on Web") != std::string::npos);
+    CHECK(text.find("\n.\n") == std::string::npos); // Terminator "." must not appear in body
+
+    // Outbound links include Gopher submenu, Gopher text, Search, and cross-protocol HTTPS ('h')
+    REQUIRE(out.outbound_links.size() == 4);
+    CHECK(out.outbound_links[0].target_canonical_uri == "gopher://gopher.floodgap.com/1/gopherpedia");
+    CHECK(out.outbound_links[1].target_canonical_uri == "gopher://gopher.floodgap.com/0/gopher/relevance.txt");
+    CHECK(out.outbound_links[2].target_canonical_uri == "gopher://gopher.floodgap.com/7/v2/vs");
+    CHECK(out.outbound_links[3].target_canonical_uri == "https://xanadu.com/");
+
+    // Non-navigable items ('3' Error, '9' Binary) exist as ListItem with navigable=false
+    int non_nav_items = 0;
+    for (const auto* ann : doc.annotations().all_live()) {
+        if (ann->kind == core::AnnotationKind::ListItem && !ann->navigable) {
+            ++non_nav_items;
+        }
+    }
+    CHECK(non_nav_items == 2);
+}
+
+TEST_CASE("Gopher item type '0' plain text preserves tabs and is not parsed as a Gophermap") {
+    auto store = std::make_shared<core::BufferStore>();
+    net::FetchResponse resp;
+    resp.final_uri = net::parse_uri("gopher://gopher.floodgap.com/0/gopher/relevance.txt").value();
+    resp.mime_type = "text/plain";
+    resp.raw_bytes = read_fixture_bytes("gopher_article.txt");
+
+    auto out_res = ingest::ingest_response(resp, store);
+    REQUIRE(out_res.is_ok());
+    const auto& doc = *out_res.value().document;
+    CHECK(doc.origin_kind() == core::DocumentOriginKind::GopherText);
+    CHECK(doc.text_all().find("ColumnA\tColumnB\tColumnC") != std::string::npos);
+    CHECK(out_res.value().outbound_links.empty());
+}
+
+TEST_CASE("Non-UTF-8 Shift_JIS HTML page converts cleanly into valid UTF-8 Japanese") {
+    auto store = std::make_shared<core::BufferStore>();
+    net::FetchResponse resp;
+    resp.final_uri = net::parse_uri("https://legacy.example.jp/sjis.html").value();
+    resp.mime_type = "text/html";
+    resp.raw_bytes = read_fixture_bytes("shift_jis_page.html");
+
+    auto out_res = ingest::ingest_response(resp, store);
+    REQUIRE(out_res.is_ok());
+    const auto& out = out_res.value();
+    CHECK(out.document->title() == "日本語シフトJISページ");
+    const std::string text = out.document->text_all();
+    CHECK(core::utf8::is_valid(text));
+    CHECK(text.find("シフトJISからの安全な変換") != std::string::npos);
+    CHECK(text.find("文字化けせずに読めます") != std::string::npos);
+}
+
+TEST_CASE("Malformed HTML and extreme nesting do not crash or overflow stack") {
+    auto store = std::make_shared<core::BufferStore>();
+
+    SUBCASE("Malformed HTML fixture") {
+        net::FetchResponse resp;
+        resp.final_uri = net::parse_uri("https://broken.example.org/").value();
+        resp.mime_type = "text/html";
+        resp.raw_bytes = read_fixture_bytes("malformed_deep.html");
+
+        auto out_res = ingest::ingest_response(resp, store);
+        REQUIRE(out_res.is_ok());
+        const std::string text = out_res.value().document->text_all();
+        CHECK(text.find("Recovered text inside broken nest") != std::string::npos);
+        CHECK(out_res.value().outbound_links.size() == 1);
+    }
+
+    SUBCASE("3,000-level deep <div> nesting stays iterative and safe") {
+        std::string deep = "<html><body>";
+        for (int i = 0; i < 3000; ++i) deep += "<div>";
+        deep += "<p>Deep Leaf</p>";
+        for (int i = 0; i < 3000; ++i) deep += "</div>";
+        deep += "</body></html>";
+
+        auto uri = net::parse_uri("https://deep.example.org/").value();
+        auto out_res = ingest::ingest_html(uri, deep, store);
+        REQUIRE(out_res.is_ok());
+        CHECK(out_res.value().document->text_all().find("Deep Leaf") != std::string::npos);
+    }
+}
