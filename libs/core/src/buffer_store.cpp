@@ -1,5 +1,5 @@
-#include "core/buffer_store.hpp"
-#include "core/utf8.hpp"
+#include <xanadu/core/buffer_store.hpp>
+#include <xanadu/foundation/utf8.hpp>
 
 namespace xanadu::core {
 

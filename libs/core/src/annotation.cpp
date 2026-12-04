@@ -1,4 +1,4 @@
-#include "core/annotation.hpp"
+#include <xanadu/core/annotation.hpp>
 
 #include <algorithm>
 #include <cctype>

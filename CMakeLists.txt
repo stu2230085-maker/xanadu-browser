@@ -62,6 +62,8 @@ else()
     set(XANADU_LEXBOR_TARGET lexbor_static)
 endif()
 
+add_subdirectory(libs/core)
+
 # ---------------------------------------------------------------------------
 # Layer 1: src/net/ (Headless network layer - zero SDL3 / ImGui dependencies)
 # ---------------------------------------------------------------------------
@@ -75,31 +77,11 @@ target_include_directories(xanadu_net PUBLIC
 )
 target_link_libraries(xanadu_net
     PUBLIC
+        Xanadu::foundation
         xanadu_compiler_flags
         Threads::Threads
     PRIVATE
         CURL::libcurl
-)
-
-# ---------------------------------------------------------------------------
-# Layer 2: src/core/ (Headless Xanadu Core & SQLite3 LinkStore)
-# ---------------------------------------------------------------------------
-add_library(xanadu_core STATIC
-    src/core/utf8.cpp
-    src/core/buffer_store.cpp
-    src/core/piece_table.cpp
-    src/core/annotation.cpp
-    src/core/document.cpp
-    src/core/link_store.cpp
-)
-target_include_directories(xanadu_core PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(xanadu_core
-    PUBLIC
-        xanadu_compiler_flags
-    PRIVATE
-        ${XANADU_SQLITE3_TARGET}
 )
 
 # ---------------------------------------------------------------------------
@@ -269,16 +251,6 @@ if(XANADU_BUILD_TESTS)
         XANADU_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
     )
     add_test(NAME test_net COMMAND test_net)
-
-    add_executable(test_core
-        tests/test_core.cpp
-    )
-    target_link_libraries(test_core PRIVATE
-        xanadu_core
-        doctest::doctest
-        xanadu_compiler_flags
-    )
-    add_test(NAME test_core COMMAND test_core)
 
     add_executable(test_ingest
         tests/test_ingest.cpp

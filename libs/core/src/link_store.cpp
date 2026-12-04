@@ -1,4 +1,4 @@
-#include "core/link_store.hpp"
+#include <xanadu/core/link_store.hpp>
 
 #include <sqlite3.h>
 

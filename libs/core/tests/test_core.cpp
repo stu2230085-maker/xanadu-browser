@@ -1,12 +1,12 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include "core/annotation.hpp"
-#include "core/buffer_store.hpp"
-#include "core/document.hpp"
-#include "core/link_store.hpp"
-#include "core/piece_table.hpp"
-#include "core/utf8.hpp"
+#include <xanadu/core/annotation.hpp>
+#include <xanadu/core/buffer_store.hpp>
+#include <xanadu/core/document.hpp>
+#include <xanadu/core/link_store.hpp>
+#include <xanadu/core/piece_table.hpp>
+#include <xanadu/foundation/utf8.hpp>
 
 #include <filesystem>
 #include <random>

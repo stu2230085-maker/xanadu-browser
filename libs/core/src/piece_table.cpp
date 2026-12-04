@@ -1,5 +1,5 @@
-#include "core/piece_table.hpp"
-#include "core/utf8.hpp"
+#include <xanadu/core/piece_table.hpp>
+#include <xanadu/foundation/utf8.hpp>
 
 #include <algorithm>
 
