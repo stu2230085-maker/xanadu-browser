@@ -1,0 +1,66 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include <xanadu/privacy/tor_policy.hpp>
+
+using namespace xanadu::privacy;
+
+TEST_CASE("Socks5hEndpoint strictly enforces socks5h:// and rejects DNS-leaking schemes") {
+    auto ok = Socks5hEndpoint::parse("SOCKS5H://127.0.0.1:9050");
+    REQUIRE(ok.is_ok());
+    CHECK(ok.value().host() == "127.0.0.1");
+    CHECK(ok.value().port() == 9050);
+    CHECK(ok.value().canonical_url() == "socks5h://127.0.0.1:9050");
+
+    auto ipv6 = Socks5hEndpoint::parse("socks5h://[::1]:9150");
+    REQUIRE(ipv6.is_ok());
+    CHECK(ipv6.value().host() == "[::1]");
+    CHECK(ipv6.value().port() == 9150);
+
+    // socks5:// MUST be rejected because it resolves DNS locally
+    CHECK(Socks5hEndpoint::parse("socks5://127.0.0.1:9050").error() == PrivacyError::InsecureProxySchemeRejected);
+    CHECK(Socks5hEndpoint::parse("http://127.0.0.1:8080").error() == PrivacyError::InsecureProxySchemeRejected);
+    CHECK(Socks5hEndpoint::parse("socks5h://127.0.0.1:0").error() == PrivacyError::InvalidHostOrPort);
+    CHECK(Socks5hEndpoint::parse("").error() == PrivacyError::EmptyEndpoint);
+}
+
+TEST_CASE("TorPolicyEngine routing matrix, Fail-Closed guarantees, and redirect guards") {
+    SUBCASE("AutoOnion routes .onion via Tor and clearnet direct") {
+        TorPolicyEngine engine;
+        auto clear = engine.evaluate_route("https", "example.com");
+        CHECK(clear.action == RouteAction::DirectClearnet);
+
+        auto onion = engine.evaluate_route("http", "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion");
+        CHECK(onion.action == RouteAction::ProxySocks5h);
+        REQUIRE(onion.proxy.has_value());
+        CHECK(onion.proxy->canonical_url() == "socks5h://127.0.0.1:9050");
+        CHECK(onion.strip_referer);
+        CHECK(onion.normalize_headers);
+        CHECK(onion.ephemeral_no_cookies);
+    }
+
+    SUBCASE("Fail-Closed: .onion under Direct mode or missing proxy NEVER falls back to clearnet") {
+        TorPolicyConfig cfg;
+        cfg.mode = RoutingMode::Direct;
+        TorPolicyEngine direct_engine(cfg);
+        CHECK(direct_engine.evaluate_route("http", "test.onion").action == RouteAction::BlockFailClosed);
+
+        cfg.mode = RoutingMode::TorOnly;
+        cfg.tor_proxy = std::nullopt;
+        TorPolicyEngine unconfigured_engine(cfg);
+        CHECK(unconfigured_engine.evaluate_route("https", "example.com").action == RouteAction::BlockFailClosed);
+    }
+
+    SUBCASE("Cross-boundary redirects and HTTPS->HTTP downgrades are blocked") {
+        TorPolicyEngine engine;
+        CHECK(engine.validate_redirect("https", "example.com", "http", "site.onion", false).error() ==
+              PrivacyError::CrossBoundaryRedirectBlocked);
+        CHECK(engine.validate_redirect("http", "site.onion", "https", "example.com", true).error() ==
+              PrivacyError::CrossBoundaryRedirectBlocked);
+        CHECK(engine.validate_redirect("https", "example.com", "http", "example.com", true).error() ==
+              PrivacyError::InsecureDowngradeBlocked);
+        CHECK(engine.validate_redirect("https", "example.com", "file", "", false).error() ==
+              PrivacyError::DisallowedRedirectScheme);
+        CHECK(engine.validate_redirect("https", "example.com", "https", "www.example.com", true).is_ok());
+    }
+}
