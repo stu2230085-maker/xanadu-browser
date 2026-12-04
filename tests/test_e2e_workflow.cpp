@@ -1,15 +1,15 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include "core/buffer_store.hpp"
-#include "core/document.hpp"
-#include "core/link_store.hpp"
-#include "ingest/ingest_router.hpp"
-#include "layout/bridge_geometry.hpp"
-#include "layout/layout_engine.hpp"
-#include "layout/text_measurer.hpp"
-#include "net/fetcher.hpp"
-#include "net/uri.hpp"
+#include <xanadu/core/buffer_store.hpp>
+#include <xanadu/core/document.hpp>
+#include <xanadu/core/link_store.hpp>
+#include <xanadu/layout/bridge_geometry.hpp>
+#include <xanadu/layout/layout_engine.hpp>
+#include <xanadu/layout/text_measurer.hpp>
+#include <xanadu/net/fetcher.hpp>
+#include <xanadu/net/uri.hpp>
+#include <xanadu/protocols/ingest_router.hpp>
 
 #include <filesystem>
 #include <fstream>

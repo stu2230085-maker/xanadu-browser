@@ -1,6 +1,6 @@
-#include "layout/line_breaker.hpp"
+#include <xanadu/layout/line_breaker.hpp>
 
-#include "core/utf8.hpp"
+#include <xanadu/foundation/utf8.hpp>
 
 #include <algorithm>
 

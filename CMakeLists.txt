@@ -101,22 +101,7 @@ target_link_libraries(xanadu_js
         qjs
 )
 
-# ---------------------------------------------------------------------------
-# Layer 5: src/layout/ (Headless block/inline layout & bridge geometry - zero SDL3/ImGui)
-# ---------------------------------------------------------------------------
-add_library(xanadu_layout STATIC
-    src/layout/line_breaker.cpp
-    src/layout/layout_engine.cpp
-    src/layout/bridge_geometry.cpp
-)
-target_include_directories(xanadu_layout PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(xanadu_layout
-    PUBLIC
-        xanadu_core
-        xanadu_compiler_flags
-)
+add_subdirectory(libs/layout)
 
 # ---------------------------------------------------------------------------
 # Layer 6: src/ui/ (SDL3 + Dear ImGui v1.93.1-docking Desktop Browser Shell)
@@ -199,16 +184,6 @@ target_link_libraries(xanadu-fetch PRIVATE
 # Legacy Unit Tests (migrated per module into libs/*/tests/)
 # ---------------------------------------------------------------------------
 if(XANADU_BUILD_TESTS)
-    add_executable(test_layout
-        tests/test_layout.cpp
-    )
-    target_link_libraries(test_layout PRIVATE
-        xanadu_layout
-        doctest::doctest
-        xanadu_compiler_flags
-    )
-    add_test(NAME test_layout COMMAND test_layout)
-
     add_executable(test_js
         tests/test_js.cpp
     )

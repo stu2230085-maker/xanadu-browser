@@ -1,7 +1,7 @@
-#include "layout/layout_engine.hpp"
+#include <xanadu/layout/layout_engine.hpp>
 
-#include "core/utf8.hpp"
-#include "layout/line_breaker.hpp"
+#include <xanadu/foundation/utf8.hpp>
+#include <xanadu/layout/line_breaker.hpp>
 
 #include <algorithm>
 #include <cmath>

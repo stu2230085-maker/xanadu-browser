@@ -1,4 +1,4 @@
-#include "layout/bridge_geometry.hpp"
+#include <xanadu/layout/bridge_geometry.hpp>
 
 #include <algorithm>
 #include <cmath>
