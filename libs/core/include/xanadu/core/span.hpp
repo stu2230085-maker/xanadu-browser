@@ -25,6 +25,32 @@ struct SpanRef {
     auto operator<=>(const SpanRef&) const = default;
 };
 
+// UTF-8 Object Replacement Character (U+FFFC) used to anchor inline/block images in PieceTable
+// so existing UTF-8 boundary and AnnotationSet edit rebasing invariants remain 100% intact.
+inline constexpr std::string_view kObjectReplacementCharUtf8 = "\xEF\xBF\xBC";
+
+struct NormalizedRect {
+    float x{0.0f};
+    float y{0.0f};
+    float w{1.0f};
+    float h{1.0f};
+
+    [[nodiscard]] constexpr bool is_valid() const noexcept {
+        return x >= 0.0f && y >= 0.0f && w > 0.0f && h > 0.0f &&
+               (x + w) <= 1.0001f && (y + h) <= 1.0001f;
+    }
+    auto operator<=>(const NormalizedRect&) const = default;
+};
+
+struct ImageSpanRef {
+    DocumentId origin_doc_id;
+    std::string image_uri;
+    NormalizedRect crop{};
+
+    [[nodiscard]] bool empty() const noexcept { return image_uri.empty() || !crop.is_valid(); }
+    auto operator<=>(const ImageSpanRef&) const = default;
+};
+
 struct LogicalRange {
     std::uint32_t start_byte{0};
     std::uint32_t end_byte{0};

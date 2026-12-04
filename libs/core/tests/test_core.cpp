@@ -292,3 +292,46 @@ TEST_CASE("LinkStore SQLite bidirectional queries and xanadu:// note persistence
 
     std::filesystem::remove(tmp_db, ec);
 }
+
+TEST_CASE("ImageSpanRef persists in LinkStore and U+FFFC anchor rebases cleanly on text edits") {
+    auto db = LinkStore::open(":memory:").value();
+    auto store = std::make_shared<BufferStore>();
+    auto note = XanaduDocument::create_mutable_note("xanadu://notes/fig-note", "Figure Note", store);
+
+    REQUIRE(note->insert_utf8(0, "Figure: ").is_ok());
+    const std::uint32_t img_pos = note->byte_length();
+    REQUIRE(note->insert_utf8(img_pos, kObjectReplacementCharUtf8).is_ok());
+
+    StandoffAnnotation img_ann;
+    img_ann.range = LogicalRange{img_pos, img_pos + 3};
+    img_ann.kind = AnnotationKind::Image;
+    img_ann.tag_name = "img";
+    img_ann.href = "https://example.org/diagram.png";
+    const auto ann_id = note->add_annotation(std::move(img_ann)).value();
+
+    // Prepending UTF-8 text before U+FFFC shifts image annotation cleanly by exact byte length
+    const std::string prefix = "前置テキスト: ";
+    REQUIRE(note->insert_utf8(0, prefix).is_ok());
+    const auto* rebased = note->annotations().get(ann_id);
+    REQUIRE(rebased != nullptr);
+    CHECK(rebased->range.start_byte == img_pos + prefix.size());
+    CHECK(note->text_slice(rebased->range).value() == kObjectReplacementCharUtf8);
+
+    // Persist rectangular image transclusion and verify forward/backlink queries
+    ImageSpanRef crop{DocumentId{"https://example.org/paper#fnv:0123456789abcdef"},
+                      "https://example.org/diagram.png",
+                      NormalizedRect{0.25f, 0.10f, 0.50f, 0.40f}};
+    CHECK(crop.crop.is_valid());
+    REQUIRE(db.put_image_transclusion(note->id(), rebased->range.start_byte, crop).is_ok());
+
+    auto fwd = db.get_image_transclusions_from(note->id()).value();
+    REQUIRE(fwd.size() == 1);
+    CHECK(fwd[0].target_image.image_uri == "https://example.org/diagram.png");
+    CHECK(fwd[0].target_image.crop.x == doctest::Approx(0.25f));
+    CHECK(fwd[0].target_image.crop.w == doctest::Approx(0.50f));
+
+    auto back = db.get_image_backlinks(crop.origin_doc_id).value();
+    REQUIRE(back.size() == 1);
+    CHECK(back[0].source_doc_id == note->id());
+}
+

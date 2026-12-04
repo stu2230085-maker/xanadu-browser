@@ -143,6 +143,25 @@ CREATE TABLE IF NOT EXISTS tofu_certs (
 );
 )SQL";
 
+// v3 -> v4: Phase 3C rectangular image transclusions table
+constexpr const char* kMigrateV4ImageTransclusionsSql = R"SQL(
+CREATE TABLE IF NOT EXISTS image_transclusions (
+    link_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_doc_id  TEXT    NOT NULL,
+    source_offset  INTEGER NOT NULL,
+    image_uri      TEXT    NOT NULL,
+    origin_doc_id  TEXT    NOT NULL,
+    crop_x         REAL    NOT NULL,
+    crop_y         REAL    NOT NULL,
+    crop_w         REAL    NOT NULL,
+    crop_h         REAL    NOT NULL,
+    created_at_ms  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_img_trans_source ON image_transclusions(source_doc_id);
+CREATE INDEX IF NOT EXISTS idx_img_trans_origin ON image_transclusions(origin_doc_id);
+)SQL";
+
 bool set_user_version(sqlite3* db, int version) noexcept {
     const std::string sql = "PRAGMA user_version = " + std::to_string(version) + ";";
     return exec_sql(db, sql.c_str());
@@ -239,6 +258,13 @@ Result<int, CoreError> SchemaMigrator::migrate(sqlite3* db) {
             return rollback();
         }
         ver = 3;
+    }
+
+    if (ver < 4) {
+        if (!exec_sql(db, kMigrateV4ImageTransclusionsSql) || !set_user_version(db, 4)) {
+            return rollback();
+        }
+        ver = 4;
     }
 
     if (!exec_sql(db, "COMMIT;")) {
