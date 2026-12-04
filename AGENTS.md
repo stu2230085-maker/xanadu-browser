@@ -12,3 +12,8 @@ Read `docs/SPEC.md` completely before writing or modifying code.
    - Pin `quickjs-ng` to `v0.18.0` or newer (never pre-0.16).
    - Do not add new third-party dependencies outside `docs/SPEC.md` without updating `docs/SPEC.md` first.
 6. **Keep Changes Scoped**: Prefer small, reviewable commits/PRs mapped to individual steps in `docs/SPEC.md`.
+7. **Git Branch Preservation Policy (Never Delete Branches)**:
+   - Always create a dedicated branch per step/subtask (e.g., `step1/net-skeleton`, `step2/xanadu-core`, `step3/ingest`, `step4a/layout`, `step4b/ui-shell`, `step5/js-sandbox`, `step6/e2e-polish`), commit, and push it to `origin`.
+   - When merging a completed branch into `main`, always use `git merge --no-ff` to preserve the merge commit history.
+   - **Never delete** local or remote feature/step branches after merging; keep all branches intact as historical snapshots.
+

@@ -1,51 +1,19 @@
 # Build directories
-build/
-out/
-cmake-build-*/
+/build/
+/build-*/
+/out/
+/vcpkg_installed/
 
-# vcpkg
-vcpkg_installed/
-.vcpkg-root
-
-# Visual Studio / MSVC
-.vs/
-*.sln
-*.vcxproj*
-*.user
-*.pdb
-*.ilk
-*.obj
-*.exe
-*.dll
-*.lib
-*.exp
-
-# CMake generated files
-CMakeCache.txt
-CMakeFiles/
+# CMake / Ninja / IDE
 CMakeUserPresets.json
-cmake_install.cmake
-CTestTestfile.cmake
-Testing/
-install_manifest.txt
-compile_commands.json
-
-# IDE / Editors
+.vs/
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
+*.user
+compile_commands.json
 
-# Local runtime data & SQLite DBs
-*.db
-*.sqlite
-*.sqlite3
-*.sqlite3-journal
-*.sqlite3-wal
-*.sqlite3-shm
-.cache/
-
-# OS files
+# OS / temporary
 .DS_Store
 Thumbs.db
+*.swp
+*~
