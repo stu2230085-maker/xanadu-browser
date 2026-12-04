@@ -1,9 +1,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include "net/async_fetch_pool.hpp"
-#include "net/fetcher.hpp"
-#include "net/uri.hpp"
+#include <xanadu/net/async_fetch_pool.hpp>
+#include <xanadu/net/fetcher.hpp>
+#include <xanadu/net/uri.hpp>
 
 #include <cstdlib>
 #include <filesystem>

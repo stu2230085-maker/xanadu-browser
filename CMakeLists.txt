@@ -63,26 +63,7 @@ else()
 endif()
 
 add_subdirectory(libs/core)
-
-# ---------------------------------------------------------------------------
-# Layer 1: src/net/ (Headless network layer - zero SDL3 / ImGui dependencies)
-# ---------------------------------------------------------------------------
-add_library(xanadu_net STATIC
-    src/net/uri.cpp
-    src/net/fetcher.cpp
-    src/net/async_fetch_pool.cpp
-)
-target_include_directories(xanadu_net PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(xanadu_net
-    PUBLIC
-        Xanadu::foundation
-        xanadu_compiler_flags
-        Threads::Threads
-    PRIVATE
-        CURL::libcurl
-)
+add_subdirectory(libs/net)
 
 # ---------------------------------------------------------------------------
 # Layer 3: src/ingest/ (Headless HTML5 [lexbor] + Gopher RFC 1436 normalizer)
@@ -238,20 +219,6 @@ target_link_libraries(xanadu-fetch PRIVATE
 # Legacy Unit Tests (migrated per module into libs/*/tests/)
 # ---------------------------------------------------------------------------
 if(XANADU_BUILD_TESTS)
-
-    add_executable(test_net
-        tests/test_net.cpp
-    )
-    target_link_libraries(test_net PRIVATE
-        xanadu_net
-        doctest::doctest
-        xanadu_compiler_flags
-    )
-    target_compile_definitions(test_net PRIVATE
-        XANADU_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-    )
-    add_test(NAME test_net COMMAND test_net)
-
     add_executable(test_ingest
         tests/test_ingest.cpp
     )

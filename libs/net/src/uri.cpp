@@ -1,4 +1,4 @@
-#include "net/uri.hpp"
+#include <xanadu/net/uri.hpp>
 
 #include <algorithm>
 #include <cctype>

@@ -1,0 +1,22 @@
+xanadu_add_library(
+    NAME net
+    DAG_RANK 30
+    SOURCES
+        src/uri.cpp
+        src/fetcher.cpp
+        src/async_fetch_pool.cpp
+    PUBLIC_DEPS
+        Xanadu::foundation
+        Threads::Threads
+    PRIVATE_DEPS
+        CURL::libcurl
+)
+
+xanadu_add_test(
+    NAME test_net
+    SOURCES
+        tests/test_net.cpp
+    DEPS
+        Xanadu::net
+    WITH_FIXTURES
+)
