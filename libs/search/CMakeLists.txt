@@ -9,3 +9,11 @@ xanadu_add_library(
     PRIVATE_DEPS
         ${XANADU_SQLITE3_TARGET}
 )
+
+xanadu_add_test(
+    NAME test_search
+    SOURCES
+        tests/test_search.cpp
+    DEPS
+        Xanadu::search
+)
