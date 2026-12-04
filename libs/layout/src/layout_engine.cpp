@@ -2,6 +2,7 @@
 
 #include <xanadu/foundation/utf8.hpp>
 #include <xanadu/layout/line_breaker.hpp>
+#include "table_layout.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -160,9 +161,44 @@ LayoutOutput LayoutEngine::layout_document(
         }
     }
 
+    // Collect top-level non-hidden Table annotations sorted by start_byte
+    std::vector<const core::StandoffAnnotation*> table_anns;
+    for (const auto* ann : all_anns) {
+        if (ann->kind == core::AnnotationKind::Table && !ann->hidden && !ann->range.empty()) {
+            table_anns.push_back(ann);
+        }
+    }
+    std::sort(table_anns.begin(), table_anns.end(),
+              [](const core::StandoffAnnotation* a, const core::StandoffAnnotation* b) {
+                  return a->range.start_byte < b->range.start_byte;
+              });
+    std::size_t next_table_idx = 0;
+
     // Iterate over newline-delimited logical paragraphs
     std::size_t line_start = 0;
     while (line_start <= full_text.size()) {
+        // Advance past any tables that already ended before line_start
+        while (next_table_idx < table_anns.size() &&
+               table_anns[next_table_idx]->range.end_byte <= line_start) {
+            ++next_table_idx;
+        }
+        // If this paragraph starts inside a Table, render the entire Table via 2-pass grid solver
+        if (next_table_idx < table_anns.size()) {
+            const auto* tbl = table_anns[next_table_idx];
+            if (line_start >= tbl->range.start_byte && line_start < tbl->range.end_byte) {
+                detail::layout_table(*tbl, all_anns, full_text, transcluded_ranges, measurer, config, cursor_y, out);
+                ++next_table_idx;
+                line_start = tbl->range.end_byte;
+                if (line_start < full_text.size() && full_text[line_start] == '\n') {
+                    ++line_start;
+                }
+                if (line_start > full_text.size()) {
+                    break;
+                }
+                continue;
+            }
+        }
+
         std::size_t nl = full_text.find('\n', line_start);
         const bool has_nl = (nl != std::string::npos);
         const std::size_t line_end = has_nl ? nl : full_text.size();
