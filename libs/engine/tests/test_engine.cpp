@@ -6,7 +6,7 @@
 
 #include <chrono>
 #include <filesystem>
-#include <string>
+#include <cstring>
 #include <thread>
 
 using namespace xanadu;
@@ -166,9 +166,10 @@ TEST_CASE("Workspace runs Tor control requests asynchronously and applies comple
     CHECK(std::chrono::steady_clock::now() - rotate_start < std::chrono::milliseconds(250));
     CHECK(ws.tor_control_busy());
 
+    // Wait up to 2000ms (> timeout_ms) so Windows loopback TCP refuse latency never causes flakes.
     for (int i = 0; i < 200 && ws.tor_control_busy(); ++i) {
         ws.tick();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     ws.tick();
     CHECK_FALSE(ws.tor_control_busy());
@@ -182,7 +183,7 @@ TEST_CASE("Workspace runs Tor control requests asynchronously and applies comple
 
     for (int i = 0; i < 200 && ws.tor_control_busy(); ++i) {
         ws.tick();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     ws.tick();
     CHECK_FALSE(ws.tor_control_busy());
@@ -314,6 +315,3 @@ TEST_CASE("Workspace captures snapshots and opens side-by-side DiffView across P
 
     std::filesystem::remove(db_path);
 }
-
-
-
