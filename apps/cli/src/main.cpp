@@ -1,6 +1,7 @@
 #include <xanadu/core/buffer_store.hpp>
 #include <xanadu/core/link_store.hpp>
 #include <xanadu/graph/knowledge_graph.hpp>
+#include <xanadu/mcp/mcp_server.hpp>
 #include <xanadu/net/fetcher.hpp>
 #include <xanadu/net/uri.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
@@ -23,7 +24,8 @@ void print_usage() {
               << "  xanadu-cli [--tor <socks5h://host:port>] [--tor-only] [--no-tracker-block] <uri>\n"
               << "  xanadu-cli search <db_path> <query>\n"
               << "  xanadu-cli diff <db_path> <canonical_uri>\n"
-              << "  xanadu-cli graph <db_path>\n";
+              << "  xanadu-cli graph <db_path>\n"
+              << "  xanadu-cli mcp [db_path]\n";
 }
 
 int run_search_subcommand(int argc, char** argv) {
@@ -160,6 +162,17 @@ int run_graph_subcommand(int argc, char** argv) {
     return 0;
 }
 
+int run_mcp_subcommand(int argc, char** argv) {
+    const std::string db_path = (argc >= 3) ? std::string(argv[2]) : std::string("xanadu_links.sqlite3");
+    auto srv_res = xanadu::mcp::McpServer::open(db_path);
+    if (srv_res.is_err()) {
+        std::cerr << "Failed to open Xanadu database for MCP server: " << db_path << "\n";
+        return 2;
+    }
+    srv_res.value().run_stdio(std::cin, std::cout);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -176,6 +189,9 @@ int main(int argc, char** argv) {
     }
     if (std::string_view(argv[1]) == "graph") {
         return run_graph_subcommand(argc, argv);
+    }
+    if (std::string_view(argv[1]) == "mcp") {
+        return run_mcp_subcommand(argc, argv);
     }
 
     xanadu::privacy::TorPolicyConfig policy_cfg;
