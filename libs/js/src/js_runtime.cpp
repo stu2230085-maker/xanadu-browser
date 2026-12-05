@@ -6,7 +6,7 @@
 #include <quickjs.h>
 
 #include <chrono>
-#include <string>
+#include <cstring>
 
 namespace xanadu::js {
 
@@ -82,7 +82,12 @@ void install_timer_quantization(JSContext* ctx, std::uint32_t step_ms) {
         "    return new OrigDate(...args);\n"
         "  }\n"
         "  QuantizedDate.prototype = OrigDate.prototype;\n"
-        "  Object.setPrototypeOf(QuantizedDate, OrigDate);\n"
+        "  Object.defineProperty(OrigDate.prototype, 'constructor', {\n"
+        "    value: QuantizedDate,\n"
+        "    writable: false,\n"
+        "    enumerable: false,\n"
+        "    configurable: false\n"
+        "  });\n"
         "  QuantizedDate.now = () => quantize(origDateNow());\n"
         "  QuantizedDate.parse = OrigDate.parse.bind(OrigDate);\n"
         "  QuantizedDate.UTC = OrigDate.UTC.bind(OrigDate);\n"
