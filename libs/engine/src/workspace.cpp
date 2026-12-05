@@ -13,6 +13,11 @@ bool is_onion_uri(const net::ParsedUri& uri) noexcept {
     return privacy::is_onion_host(uri.host);
 }
 
+bool is_synthetic_xanadu_view(const net::ParsedUri& uri) noexcept {
+    return uri.scheme == net::Scheme::Xanadu &&
+           (uri.host == "search" || uri.host == "graph");
+}
+
 std::string extract_query_param(std::string_view query, std::string_view key) {
     while (!query.empty()) {
         const auto amp = query.find('&');
@@ -120,9 +125,9 @@ void Workspace::init_default_workspace() {
             "Welcome to xanadu-browser",
             core::DocumentOriginKind::WebHtml,
             "xanadu-browser — Transclusion Workspace\n"
-            "Enter any https://, gopher://, file://, or xanadu:// URI in the Omnibar above.\n"
+            "Enter any https://, gopher://, gemini://, file://, or xanadu:// URI in the Omnibar above.\n"
             "Select any passage in this pane and drag it into a xanadu:// synthesis note pane to create a live zero-copy transclusion with glowing Bezier bridge ribbons.\n"
-            "Press Ctrl+K to open the Command Palette for pane splitting, new notes, and backlink jumps.\n",
+            "Press Ctrl+K for Command Palette, Ctrl+Shift+F for Full-Text Search, or Ctrl+Shift+G for the Knowledge Graph.\n",
             buffer_store_);
         if (welcome_doc.is_ok()) {
             auto doc = std::move(welcome_doc.value());
@@ -286,7 +291,7 @@ void Workspace::open_or_create_xanadu_note(
     }
     if (!note) {
         note = core::XanaduDocument::create_mutable_note(canonical_uri, "Synthesis Note", buffer_store_);
-        (void)note->insert_utf8(0, "# Synthesis Note\nDrop passages from any HTTPS or Gopher pane here to transclude.\n\n");
+        (void)note->insert_utf8(0, "# Synthesis Note\nDrop passages from any HTTPS, Gopher, or Gemini pane here to transclude.\n\n");
         if (link_store_) {
             (void)link_store_->save_xanadu_document(*note);
         }
@@ -328,6 +333,10 @@ void Workspace::navigate_tab(
         if (uri.host == "search") {
             const std::string q = extract_query_param(uri.query, "q");
             open_search_view(pane_idx, tab_idx, q);
+            return;
+        }
+        if (uri.host == "graph") {
+            open_graph_view(pane_idx, tab_idx);
             return;
         }
         open_or_create_xanadu_note(pane_idx, tab_idx, uri.canonical_str());
@@ -487,7 +496,7 @@ std::size_t Workspace::tick() {
 
 void Workspace::index_document_if_allowed(const TabState& tab) {
     if (!search_index_ || !tab.document) return;
-    if (tab.current_uri.scheme == net::Scheme::Xanadu && tab.current_uri.host == "search") {
+    if (is_synthetic_xanadu_view(tab.current_uri)) {
         return;
     }
     privacy::DocumentPrivacyContext ctx;
@@ -501,7 +510,7 @@ void Workspace::index_document_if_allowed(const TabState& tab) {
 
 void Workspace::capture_snapshot_if_allowed(const TabState& tab) {
     if (!snapshot_store_ || !tab.document) return;
-    if (tab.current_uri.scheme == net::Scheme::Xanadu && tab.current_uri.host == "search") {
+    if (is_synthetic_xanadu_view(tab.current_uri)) {
         return;
     }
     privacy::DocumentPrivacyContext ctx;
@@ -511,6 +520,78 @@ void Workspace::capture_snapshot_if_allowed(const TabState& tab) {
     ctx.ephemeral_tor_session = tab.ephemeral_tor_session;
     ctx.user_opted_in_tor_persistence = settings_.persist_tor_history;
     (void)snapshot_store_->capture_snapshot(*tab.document, ctx);
+}
+
+const graph::KnowledgeGraph& Workspace::rebuild_knowledge_graph(std::size_t max_nodes) {
+    if (link_store_) {
+        knowledge_graph_ = graph::KnowledgeGraph::build_from_link_store(*link_store_, max_nodes);
+        (void)knowledge_graph_.solve(120, 0.05f);
+    } else {
+        knowledge_graph_.clear();
+    }
+    return knowledge_graph_;
+}
+
+void Workspace::open_graph_view(std::size_t pane_idx, std::size_t tab_idx) {
+    if (pane_idx >= panes_.size() || tab_idx >= panes_[pane_idx].tabs().size()) return;
+    auto& tab = panes_[pane_idx].tabs()[tab_idx];
+    tab.is_loading = false;
+    tab.routed_via_tor = false;
+    tab.ephemeral_tor_session = false;
+
+    const auto& g = rebuild_knowledge_graph();
+    std::string body = "Xanadu Knowledge Graph\n";
+    body += "Nodes: " + std::to_string(g.node_count()) +
+            "  |  Edges: " + std::to_string(g.edge_count()) + "\n\n";
+
+    struct LinkSpan {
+        std::uint32_t start{0};
+        std::uint32_t end{0};
+        std::string href;
+    };
+    std::vector<LinkSpan> links;
+    for (const auto& node : g.nodes()) {
+        const auto s = static_cast<std::uint32_t>(body.size());
+        body += node.canonical_uri;
+        const auto e = static_cast<std::uint32_t>(body.size());
+        links.push_back(LinkSpan{s, e, node.canonical_uri});
+        body += "  (in:" + std::to_string(node.in_degree) +
+                " out:" + std::to_string(node.out_degree) +
+                " trans:" + std::to_string(node.transclusion_degree) + ")\n";
+    }
+
+    auto doc_res = core::XanaduDocument::create_immutable_snapshot(
+        "xanadu://graph",
+        "Knowledge Graph",
+        core::DocumentOriginKind::XanaduNote,
+        body,
+        buffer_store_);
+    if (doc_res.is_ok()) {
+        auto doc = std::move(doc_res.value());
+        core::StandoffAnnotation h1;
+        h1.range = core::LogicalRange{0, 22};
+        h1.kind = core::AnnotationKind::Heading;
+        h1.level_or_depth = 1;
+        h1.tag_name = "h1";
+        (void)doc->add_annotation(std::move(h1));
+
+        for (const auto& l : links) {
+            core::StandoffAnnotation a;
+            a.range = core::LogicalRange{l.start, l.end};
+            a.kind = core::AnnotationKind::Link;
+            a.tag_name = "a";
+            a.href = l.href;
+            (void)doc->add_annotation(std::move(a));
+        }
+
+        if (auto p = net::parse_uri("xanadu://graph"); p.is_ok()) {
+            tab.current_uri = std::move(p.value());
+        }
+        tab.address_input = "xanadu://graph";
+        tab.status_message = "Knowledge Graph: " + std::to_string(g.node_count()) +
+                             " node(s), " + std::to_string(g.edge_count()) + " edge(s)";
+        tab.attach_document(std::move(doc), link_store_.get(), {}, false);
+    }
 }
 
 std::vector<versioning::SnapshotMeta> Workspace::list_snapshots_for_uri(
