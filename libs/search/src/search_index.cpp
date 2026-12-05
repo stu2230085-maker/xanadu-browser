@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <limits>
+#include <mutex>
 #include <utility>
 
 namespace xanadu::search {
@@ -206,6 +207,7 @@ void build_snippet(
 } // namespace
 
 struct SearchIndex::Impl {
+    mutable std::mutex mutex;
     sqlite3* db{nullptr};
     bool has_fts5{false};
 
@@ -263,6 +265,7 @@ Result<IndexOutcome, core::CoreError> SearchIndex::index_document(
             indexed_at_ms = excluded.indexed_at_ms;
     )SQL";
 
+    std::lock_guard lock(impl_->mutex);
     StmtGuard stmt;
     if (sqlite3_prepare_v2(impl_->db, kUpsertSql, -1, &stmt.stmt, nullptr) != SQLITE_OK) {
         return make_err(core::CoreError::DatabaseError);
@@ -286,6 +289,7 @@ Result<IndexOutcome, core::CoreError> SearchIndex::index_document(
 }
 
 Result<std::monostate, core::CoreError> SearchIndex::remove_document(const core::DocumentId& doc_id) {
+    std::lock_guard lock(impl_->mutex);
     StmtGuard stmt;
     if (sqlite3_prepare_v2(impl_->db, "DELETE FROM search_docs WHERE doc_id = ?;", -1, &stmt.stmt, nullptr) != SQLITE_OK) {
         return make_err(core::CoreError::DatabaseError);
@@ -298,6 +302,7 @@ Result<std::monostate, core::CoreError> SearchIndex::remove_document(const core:
 }
 
 Result<std::size_t, core::CoreError> SearchIndex::document_count() const {
+    std::lock_guard lock(impl_->mutex);
     StmtGuard stmt;
     if (sqlite3_prepare_v2(impl_->db, "SELECT COUNT(*) FROM search_docs;", -1, &stmt.stmt, nullptr) != SQLITE_OK) {
         return make_err(core::CoreError::DatabaseError);
@@ -311,7 +316,7 @@ Result<std::size_t, core::CoreError> SearchIndex::document_count() const {
 Result<std::vector<SearchHit>, core::CoreError> SearchIndex::search(const SearchQuery& query) const {
     std::vector<SearchHit> results;
     const auto terms = split_query_terms(query.text);
-    if (terms.empty() || query.limit == 0) {
+    if (terms.empty() || query.limit == 0 || query.origin_kind_mask == 0U) {
         return results;
     }
 
@@ -320,7 +325,9 @@ Result<std::vector<SearchHit>, core::CoreError> SearchIndex::search(const Search
         min_cp = std::min(min_cp, count_utf8_codepoints(t));
     }
 
+    std::lock_guard lock(impl_->mutex);
     const bool use_fts5 = impl_->has_fts5 && (min_cp >= 3);
+    const auto origin_mask_i64 = static_cast<sqlite3_int64>(query.origin_kind_mask);
 
     auto materialize_hit = [&](
         std::string doc_id,
@@ -362,6 +369,7 @@ Result<std::vector<SearchHit>, core::CoreError> SearchIndex::search(const Search
             FROM search_fts
             JOIN search_docs d ON d.doc_rowid = search_fts.rowid
             WHERE search_fts MATCH ?
+              AND (d.origin_kind < 0 OR d.origin_kind >= 32 OR ((1 << d.origin_kind) & ?) != 0)
             ORDER BY rank_score ASC
             LIMIT ?;
         )SQL";
@@ -371,7 +379,8 @@ Result<std::vector<SearchHit>, core::CoreError> SearchIndex::search(const Search
         }
         const std::string match_expr = build_fts5_match_expr(terms);
         sqlite3_bind_text(stmt.stmt, 1, match_expr.data(), static_cast<int>(match_expr.size()), SQLITE_TRANSIENT);
-        sqlite3_bind_int64(stmt.stmt, 2, static_cast<sqlite3_int64>(query.limit * 2));
+        sqlite3_bind_int64(stmt.stmt, 2, origin_mask_i64);
+        sqlite3_bind_int64(stmt.stmt, 3, static_cast<sqlite3_int64>(query.limit));
 
         while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
             const auto origin = static_cast<core::DocumentOriginKind>(sqlite3_column_int(stmt.stmt, 3));
@@ -391,10 +400,11 @@ Result<std::vector<SearchHit>, core::CoreError> SearchIndex::search(const Search
     }
 
     // Short-query fallback (< 3 Unicode codepoints, e.g. 1-2 char CJK like "光", "検索", "AI")
-    std::string sql = "SELECT doc_id, canonical_uri, title, origin_kind, content_utf8 FROM search_docs WHERE ";
+    std::string sql =
+        "SELECT doc_id, canonical_uri, title, origin_kind, content_utf8 "
+        "FROM search_docs WHERE (origin_kind < 0 OR origin_kind >= 32 OR ((1 << origin_kind) & ?) != 0)";
     for (std::size_t i = 0; i < terms.size(); ++i) {
-        if (i > 0) sql += " AND ";
-        sql += "(title LIKE ? ESCAPE '\\' OR content_utf8 LIKE ? ESCAPE '\\')";
+        sql += " AND (title LIKE ? ESCAPE '\\' OR content_utf8 LIKE ? ESCAPE '\\')";
     }
     sql += " LIMIT ?;";
 
@@ -404,6 +414,7 @@ Result<std::vector<SearchHit>, core::CoreError> SearchIndex::search(const Search
     }
 
     int bind_idx = 1;
+    sqlite3_bind_int64(stmt.stmt, bind_idx++, origin_mask_i64);
     std::vector<std::string> patterns;
     patterns.reserve(terms.size());
     for (const auto& t : terms) {

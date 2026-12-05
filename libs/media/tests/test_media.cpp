@@ -10,7 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <string>
+#include <cstring>
 #include <vector>
 
 using namespace xanadu::media;
@@ -201,7 +201,7 @@ TEST_CASE("ImageCache enforces LRU byte budget and purges ephemeral Tor entries 
     CHECK(cache.dimensions_of("https://a.example/1.png")->width == 4);
 }
 
-TEST_CASE("ImageCache::fetch_and_cache routes via Tor socks5h ATYP=0x03 and blocks trackers before network") {
+TEST_CASE("ImageCache::fetch_and_cache routes via Tor socks5h ATYP=0x03, partitions by isolation context, and blocks trackers") {
     CurlGlobalGuard curl_guard;
     xanadu::test_support::MockSocks5Server socks;
     REQUIRE(socks.port() != 0);
@@ -235,7 +235,10 @@ TEST_CASE("ImageCache::fetch_and_cache routes via Tor socks5h ATYP=0x03 and bloc
 
     // 2. .onion image URL must route through socks5h with ATYP=0x03 and be marked ephemeral_tor
     const auto onion_uri = parse_uri(std::string("http://") + kOnionHost + "/logo.png").value();
-    const auto onion_res = cache.fetch_and_cache(onion_uri, fetcher, {7, kOnionHost});
+    const IsolationContext tab7{7, kOnionHost};
+    const IsolationContext tab8{8, "other-site.onion"};
+
+    const auto onion_res = cache.fetch_and_cache(onion_uri, fetcher, tab7);
     REQUIRE(onion_res.is_ok());
     CHECK(onion_res.value()->width == 2);
     CHECK(onion_res.value()->height == 2);
@@ -246,12 +249,23 @@ TEST_CASE("ImageCache::fetch_and_cache routes via Tor socks5h ATYP=0x03 and bloc
     CHECK(recorded[0].atyp == 0x03);
     CHECK(recorded[0].target_host == kOnionHost);
 
-    // 3. Second fetch hits RAM cache (no extra SOCKS5 request)
-    const auto cached_res = cache.fetch_and_cache(onion_uri, fetcher, {7, kOnionHost});
+    // 3. Second fetch in the SAME isolation context hits RAM cache (no extra SOCKS5 request)
+    const auto cached_res = cache.fetch_and_cache(onion_uri, fetcher, tab7);
     REQUIRE(cached_res.is_ok());
     CHECK(socks.recorded_requests().size() == 1);
 
-    // 4. Ephemeral purge removes the .onion image from RAM
+    // 4. Fetch of the same URI from a DIFFERENT tab/origin MUST NOT share tab7's cache!
+    const auto tab8_res = cache.fetch_and_cache(onion_uri, fetcher, tab8);
+    REQUIRE(tab8_res.is_ok());
+    const auto after_tab8 = socks.recorded_requests();
+    REQUIRE(after_tab8.size() == 2);
+    CHECK(after_tab8[0].username != after_tab8[1].username);
+    CHECK(cache.get(onion_uri.canonical_str(), tab7) != nullptr);
+    CHECK(cache.get(onion_uri.canonical_str(), tab8) != nullptr);
+
+    // 5. Ephemeral purge removes all partitioned .onion entries from RAM
     cache.purge_ephemeral();
     CHECK(cache.get(onion_uri.canonical_str()) == nullptr);
+    CHECK(cache.get(onion_uri.canonical_str(), tab7) == nullptr);
+    CHECK(cache.get(onion_uri.canonical_str(), tab8) == nullptr);
 }

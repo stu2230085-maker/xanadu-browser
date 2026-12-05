@@ -7,7 +7,7 @@
 
 #include <cstdlib>
 #include <memory>
-#include <string>
+#include <cstring>
 
 using namespace xanadu::net;
 using namespace xanadu::privacy;
@@ -117,7 +117,7 @@ TEST_CASE("Fetcher fails closed when Tor proxy is unavailable or .onion requeste
     CHECK(onion_res.error().kind == NetErrorKind::OnionRequiresTor);
 }
 
-TEST_CASE("Fetcher blocks cross-boundary .onion <-> clearnet redirects and trackers") {
+TEST_CASE("Fetcher blocks cross-boundary .onion <-> clearnet redirects, HTTP->Gemini redirects, and trackers") {
     CurlGlobalGuard curl_guard;
     xanadu::test_support::MockSocks5Server socks;
     REQUIRE(socks.port() != 0);
@@ -133,6 +133,13 @@ TEST_CASE("Fetcher blocks cross-boundary .onion <-> clearnet redirects and track
         "clearnet-source.example",
         "HTTP/1.1 302 Found\r\n"
         "Location: http://" + std::string(kOnionHost) + "/hidden\r\n"
+        "Connection: close\r\n"
+        "Content-Length: 0\r\n\r\n");
+
+    socks.set_response_for_host(
+        "to-gemini.example",
+        "HTTP/1.1 302 Found\r\n"
+        "Location: gemini://capsule.example/\r\n"
         "Connection: close\r\n"
         "Content-Length: 0\r\n\r\n");
 
@@ -155,7 +162,13 @@ TEST_CASE("Fetcher blocks cross-boundary .onion <-> clearnet redirects and track
     REQUIRE(r2.is_err());
     CHECK(r2.error().kind == NetErrorKind::CrossBoundaryRedirectBlocked);
 
-    // 3. Tracker domain blocked before any SOCKS5 connection is opened
+    // 3. HTTP -> Gemini cross-scheme redirect MUST require manual navigation
+    const auto to_gem_uri = parse_uri("http://to-gemini.example/").value();
+    auto r_gem = fetcher.fetch(to_gem_uri);
+    REQUIRE(r_gem.is_err());
+    CHECK(r_gem.error().kind == NetErrorKind::InvalidUri);
+
+    // 4. Tracker domain blocked before any SOCKS5 connection is opened
     const std::size_t before = socks.recorded_requests().size();
     const auto tracker_uri = parse_uri("https://ads.doubleclick.net/pixel").value();
     auto r3 = fetcher.fetch(tracker_uri);

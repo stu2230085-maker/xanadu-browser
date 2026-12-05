@@ -4,6 +4,7 @@
 #include <xanadu/net/fetcher.hpp>
 #include <xanadu/net/uri.hpp>
 #include <xanadu/privacy/persistence_guard.hpp>
+#include <xanadu/privacy/stream_isolation.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -55,7 +56,8 @@ struct DecodedImage {
     const ImageDecodeLimits& limits = {});
 
 // Pure RAM-only bounded LRU decoded image cache (zero disk writes).
-// Remote fetches MUST go through net::Fetcher + PrivacyManager (TrackerBlocker + Tor socks5h://).
+// Remote fetches MUST go through net::Fetcher + PrivacyManager (TrackerBlocker + Tor socks5h://)
+// and are partitioned by (tab_id, first_party_domain) to prevent cross-site cache tracking.
 class ImageCache {
 public:
     explicit ImageCache(
@@ -68,7 +70,13 @@ public:
 
     std::shared_ptr<const DecodedImage> put(std::string canonical_uri, DecodedImage image);
     [[nodiscard]] std::shared_ptr<const DecodedImage> get(std::string_view canonical_uri);
+    [[nodiscard]] std::shared_ptr<const DecodedImage> get(
+        std::string_view canonical_uri,
+        const privacy::IsolationContext& isolation_ctx);
     [[nodiscard]] std::optional<ImageDimensions> dimensions_of(std::string_view canonical_uri) const;
+    [[nodiscard]] std::optional<ImageDimensions> dimensions_of(
+        std::string_view canonical_uri,
+        const privacy::IsolationContext& isolation_ctx) const;
 
     [[nodiscard]] Result<std::shared_ptr<const DecodedImage>, MediaError> fetch_and_cache(
         const net::ParsedUri& uri,
