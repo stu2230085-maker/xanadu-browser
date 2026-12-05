@@ -30,6 +30,8 @@ namespace xanadu::privacy {
 
 namespace {
 
+constexpr std::intptr_t kInvalidSocket = -1;
+
 constexpr std::string_view kServerHashKey =
     "Tor safe cookie authentication server-to-controller hash";
 constexpr std::string_view kClientHashKey =
@@ -48,7 +50,7 @@ void ensure_wsa() {
 using NativeSocket = SOCKET;
 
 void close_native_socket(std::intptr_t s) noexcept {
-    if (s >= 0) {
+    if (s != kInvalidSocket) {
         ::closesocket(static_cast<NativeSocket>(s));
     }
 }
@@ -65,6 +67,23 @@ int poll_socket(std::intptr_t s, bool want_write, int timeout_ms) noexcept {
     return ::WSAPoll(&pfd, 1, timeout_ms);
 }
 
+// On Windows, WSAPoll does not report failed non-blocking connect() promptly (waits full timeout).
+// Use select() with both writefds and exceptfds so WSAECONNREFUSED returns immediately.
+int poll_connect_socket(std::intptr_t s, int timeout_ms) noexcept {
+    fd_set write_fds;
+    fd_set except_fds;
+    FD_ZERO(&write_fds);
+    FD_ZERO(&except_fds);
+    const NativeSocket ns = static_cast<NativeSocket>(s);
+    FD_SET(ns, &write_fds);
+    FD_SET(ns, &except_fds);
+    const int clamped_ms = timeout_ms > 0 ? timeout_ms : 0;
+    timeval tv{};
+    tv.tv_sec = clamped_ms / 1000;
+    tv.tv_usec = (clamped_ms % 1000) * 1000;
+    return ::select(0, nullptr, &write_fds, &except_fds, &tv);
+}
+
 bool last_error_in_progress() noexcept {
     const int err = ::WSAGetLastError();
     return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
@@ -73,7 +92,7 @@ bool last_error_in_progress() noexcept {
 void ensure_wsa() {}
 
 void close_native_socket(std::intptr_t s) noexcept {
-    if (s >= 0) {
+    if (s != kInvalidSocket) {
         ::close(static_cast<int>(s));
     }
 }
@@ -95,6 +114,10 @@ int poll_socket(std::intptr_t s, bool want_write, int timeout_ms) noexcept {
         rc = ::poll(&pfd, 1, timeout_ms);
     } while (rc < 0 && errno == EINTR);
     return rc;
+}
+
+int poll_connect_socket(std::intptr_t s, int timeout_ms) noexcept {
+    return poll_socket(s, true, timeout_ms);
 }
 
 bool last_error_in_progress() noexcept {
@@ -151,7 +174,7 @@ TorControlClient::TorControlClient(TorControlClient&& other) noexcept
       authenticated_(other.authenticated_),
       read_buffer_(std::move(other.read_buffer_)),
       last_newnym_(other.last_newnym_) {
-    other.sock_ = -1;
+    other.sock_ = kInvalidSocket;
     other.authenticated_ = false;
 }
 
@@ -163,19 +186,27 @@ TorControlClient& TorControlClient::operator=(TorControlClient&& other) noexcept
         authenticated_ = other.authenticated_;
         read_buffer_ = std::move(other.read_buffer_);
         last_newnym_ = other.last_newnym_;
-        other.sock_ = -1;
+        other.sock_ = kInvalidSocket;
         other.authenticated_ = false;
     }
     return *this;
 }
 
 void TorControlClient::close() noexcept {
-    if (sock_ >= 0) {
+    if (sock_ != kInvalidSocket) {
         if (authenticated_) {
-            (void)send_all("QUIT\r\n");
+            // Best-effort single non-blocking QUIT so close()/destructor never stalls on a dead peer.
+            constexpr std::string_view kQuit = "QUIT\r\n";
+#if defined(_WIN32)
+            (void)::send(static_cast<SOCKET>(sock_), kQuit.data(), static_cast<int>(kQuit.size()), 0);
+#elif defined(MSG_NOSIGNAL)
+            (void)::send(static_cast<int>(sock_), kQuit.data(), kQuit.size(), MSG_NOSIGNAL);
+#else
+            (void)::send(static_cast<int>(sock_), kQuit.data(), kQuit.size(), 0);
+#endif
         }
         close_native_socket(sock_);
-        sock_ = -1;
+        sock_ = kInvalidSocket;
     }
     authenticated_ = false;
     read_buffer_.clear();
@@ -196,7 +227,7 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
         return make_err(TorControlError::ConnectFailed);
     }
 
-    std::intptr_t s = -1;
+    std::intptr_t s = kInvalidSocket;
     bool connected = false;
     for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
 #if defined(_WIN32)
@@ -220,7 +251,7 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
             break;
         }
         if (last_error_in_progress()) {
-            const int prc = poll_socket(s, true, config_.timeout_ms);
+            const int prc = poll_connect_socket(s, config_.timeout_ms);
             if (prc > 0) {
                 int so_err = 0;
 #if defined(_WIN32)
@@ -242,11 +273,11 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
             }
         }
         close_native_socket(s);
-        s = -1;
+        s = kInvalidSocket;
     }
 
     ::freeaddrinfo(res);
-    if (!connected || s < 0) {
+    if (!connected || s == kInvalidSocket) {
         return make_err(TorControlError::ConnectFailed);
     }
 
@@ -255,7 +286,7 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
 }
 
 Result<std::monostate, TorControlError> TorControlClient::send_all(std::string_view data) {
-    if (sock_ < 0) {
+    if (sock_ == kInvalidSocket) {
         return make_err(TorControlError::ConnectFailed);
     }
     std::size_t sent_total = 0;
@@ -273,6 +304,12 @@ Result<std::monostate, TorControlError> TorControlClient::send_all(std::string_v
             data.data() + sent_total,
             static_cast<int>(data.size() - sent_total),
             0);
+#elif defined(MSG_NOSIGNAL)
+        const ssize_t n = ::send(
+            static_cast<int>(sock_),
+            data.data() + sent_total,
+            data.size() - sent_total,
+            MSG_NOSIGNAL);
 #else
         const ssize_t n = ::send(
             static_cast<int>(sock_),

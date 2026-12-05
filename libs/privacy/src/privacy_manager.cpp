@@ -70,7 +70,20 @@ Result<std::monostate, PrivacyError> PrivacyManager::validate_redirect(
     return res;
 }
 
-Result<std::uint64_t, TorControlError> PrivacyManager::rotate_identity() {
+int PrivacyManager::seconds_until_newnym_ready() const noexcept {
+    std::lock_guard lock(mutex_);
+    if (!last_newnym_sent_.has_value()) {
+        return 0;
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - *last_newnym_sent_).count();
+    if (elapsed >= 10) {
+        return 0;
+    }
+    return static_cast<int>(10 - elapsed);
+}
+
+Result<std::uint64_t, TorControlError> PrivacyManager::rotate_identity(bool respect_cooldown) {
     // Always bump local isolation epoch first so new requests immediately get fresh SOCKS5 auth credentials.
     const std::uint64_t new_epoch = isolation_.rotate_circuits();
     newnym_rotations_.fetch_add(1, std::memory_order_relaxed);
@@ -78,6 +91,13 @@ Result<std::uint64_t, TorControlError> PrivacyManager::rotate_identity() {
     TorControlConfig cfg;
     {
         std::lock_guard lock(mutex_);
+        if (respect_cooldown && last_newnym_sent_.has_value()) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - *last_newnym_sent_).count();
+            if (elapsed < 10) {
+                return make_err(TorControlError::RateLimited);
+            }
+        }
         cfg = control_cfg_;
     }
 
@@ -87,6 +107,10 @@ Result<std::uint64_t, TorControlError> PrivacyManager::rotate_identity() {
     }
     if (auto sig = client.signal_newnym(false); sig.is_err()) {
         return make_err(sig.error());
+    }
+    {
+        std::lock_guard lock(mutex_);
+        last_newnym_sent_ = std::chrono::steady_clock::now();
     }
     return new_epoch;
 }
