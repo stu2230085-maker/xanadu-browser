@@ -333,3 +333,42 @@ TEST_CASE("Workspace builds and navigates xanadu://graph knowledge graph from Li
     REQUIRE(ws.panes()[0].tabs()[0].document != nullptr);
     CHECK(ws.panes()[0].tabs()[0].current_uri.host == "graph");
 }
+
+TEST_CASE("Workspace wires ExtensionHost onBeforeFetch, onIngest, and CommandBus hooks") {
+    net::CurlGlobalGuard curl_guard;
+    engine::Workspace ws(":memory:", 2);
+    ws.init_default_workspace();
+
+    const auto loaded = ws.load_extension_script("ws_test_ext", R"JS(
+        xanaduExt.onBeforeFetch(function(req) {
+            if (req.host === "blocked-by-ext.example") {
+                return { block: true, reason: "Blocked in workspace test" };
+            }
+            return null;
+        });
+        xanaduExt.onIngest(function(doc) {
+            doc.setTitle("EXT:" + doc.title);
+        });
+        xanaduExt.registerCommand("ext.ws_mark", "Mark Workspace Doc", function(doc) {
+            if (doc) doc.setTitle("CMD:" + doc.title);
+        });
+    )JS");
+    REQUIRE(loaded.ok);
+
+    // 1. onBeforeFetch blocks navigation immediately without enqueueing fetch
+    ws.navigate_tab(0, 0, "https://blocked-by-ext.example/page", true);
+    CHECK_FALSE(ws.panes()[0].tabs()[0].is_loading);
+    CHECK(ws.panes()[0].tabs()[0].status_message.find("Blocked in workspace test") != std::string::npos);
+
+    // 2. onIngest transforms ingested fixture title
+    const std::string html_uri = fixture_file_uri("wiki_article.html");
+    ws.navigate_tab(0, 0, html_uri, true);
+    pump_until_loaded(ws, 0, 0);
+    REQUIRE(ws.panes()[0].tabs()[0].document != nullptr);
+    CHECK(ws.panes()[0].tabs()[0].document->title().starts_with("EXT:"));
+
+    // 3. Extension command runs through CommandBus on the active tab document
+    ws.set_active_pane_index(0);
+    CHECK(ws.command_bus().execute("ext.ws_mark"));
+    CHECK(ws.panes()[0].tabs()[0].document->title().starts_with("CMD:EXT:"));
+}

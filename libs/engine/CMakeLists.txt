@@ -17,6 +17,7 @@ xanadu_add_library(
         Xanadu::protocols
         Xanadu::layout
         Xanadu::js
+        Xanadu::ext
     PRIVATE_DEPS
         ${XANADU_SQLITE3_TARGET}
 )

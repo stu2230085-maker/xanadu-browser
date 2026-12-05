@@ -5,6 +5,7 @@
 #include <xanadu/engine/command_bus.hpp>
 #include <xanadu/engine/session_store.hpp>
 #include <xanadu/engine/tab_manager.hpp>
+#include <xanadu/ext/extension_host.hpp>
 #include <xanadu/graph/knowledge_graph.hpp>
 #include <xanadu/layout/layout_engine.hpp>
 #include <xanadu/media/image_cache.hpp>
@@ -37,6 +38,7 @@ struct WorkspaceSettings {
     bool reader_hide_chrome{false};
     bool run_page_scripts{true};
     bool persist_tor_history{false};
+    bool vim_mode_enabled{true};
 
     [[nodiscard]] std::uint8_t layer_mask() const noexcept {
         std::uint8_t mask = 0;
@@ -110,6 +112,13 @@ public:
     [[nodiscard]] graph::KnowledgeGraph& knowledge_graph_mut() noexcept { return knowledge_graph_; }
     const graph::KnowledgeGraph& rebuild_knowledge_graph(std::size_t max_nodes = 512);
     void open_graph_view(std::size_t pane_idx, std::size_t tab_idx);
+
+    // Sandboxed QuickJS-ng user extensions (onBeforeFetch, onIngest, registerCommand)
+    [[nodiscard]] ext::ExtensionHost& extension_host() noexcept { return extension_host_; }
+    [[nodiscard]] const ext::ExtensionHost& extension_host() const noexcept { return extension_host_; }
+    ext::ExtensionLoadResult load_extension_script(std::string_view name, std::string_view js_code);
+    std::size_t load_extensions_from_directory(const std::filesystem::path& extensions_dir);
+    void sync_extension_commands_to_bus();
 
     // Gemini TOFU & Input controls
     [[nodiscard]] const std::shared_ptr<net::TofuCertStore>& tofu_store() const noexcept {
@@ -188,6 +197,7 @@ private:
     std::unique_ptr<net::AsyncFetchPool> fetch_pool_;
     std::optional<versioning::DocumentDiffResult> active_diff_;
     graph::KnowledgeGraph knowledge_graph_;
+    ext::ExtensionHost extension_host_;
 
     std::atomic<std::uint64_t> image_cache_epoch_{0};
     std::mutex image_queue_mutex_;

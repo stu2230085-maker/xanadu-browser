@@ -8,6 +8,7 @@
 #include "texture_cache.hpp"
 
 #include <xanadu/engine/workspace.hpp>
+#include <xanadu/ext/vim_navigator.hpp>
 
 #include <filesystem>
 #include <optional>
@@ -44,6 +45,7 @@ public:
 private:
     void register_commands();
     void sync_omnibar_from_active_tab();
+    void handle_vim_input();
     void render_frame();
     void render_omnibar();
     void render_pane(std::size_t pane_idx, float width_px);
@@ -56,6 +58,7 @@ private:
     BridgeRenderer bridge_renderer_;
     InspectorPanel inspector_panel_;
     CommandPalette command_palette_;
+    ext::VimNavigator vim_nav_;
 
     bool inspector_open_{true};
     char omnibar_buf_[1024]{};

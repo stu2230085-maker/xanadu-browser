@@ -127,7 +127,7 @@ void Workspace::init_default_workspace() {
             "xanadu-browser — Transclusion Workspace\n"
             "Enter any https://, gopher://, gemini://, file://, or xanadu:// URI in the Omnibar above.\n"
             "Select any passage in this pane and drag it into a xanadu:// synthesis note pane to create a live zero-copy transclusion with glowing Bezier bridge ribbons.\n"
-            "Press Ctrl+K for Command Palette, Ctrl+Shift+F for Full-Text Search, or Ctrl+Shift+G for the Knowledge Graph.\n",
+            "Press Ctrl+K for Command Palette, Ctrl+Shift+F for Full-Text Search, Ctrl+Shift+G for the Knowledge Graph, or 'f' for Vim link hints.\n",
             buffer_store_);
         if (welcome_doc.is_ok()) {
             auto doc = std::move(welcome_doc.value());
@@ -315,7 +315,7 @@ void Workspace::navigate_tab(
         }
     }
 
-    const auto& uri = parsed_res.value();
+    net::ParsedUri uri = parsed_res.value();
     auto& tab = panes_[pane_idx].tabs()[tab_idx];
 
     tab.active_stop_source.request_stop();
@@ -341,6 +341,23 @@ void Workspace::navigate_tab(
         }
         open_or_create_xanadu_note(pane_idx, tab_idx, uri.canonical_str());
         return;
+    }
+
+    // Run sandboxed QuickJS-ng user extension onBeforeFetch hooks before enqueueing network I/O
+    const auto ext_decision = extension_host_.run_before_fetch(
+        uri.canonical_str(false), net::scheme_name(uri.scheme), uri.host);
+    if (ext_decision.blocked) {
+        tab.is_loading = false;
+        tab.status_message = "Extension blocked: " + ext_decision.block_reason;
+        return;
+    }
+    if (ext_decision.redirect_uri.has_value()) {
+        if (auto redir = net::parse_uri(*ext_decision.redirect_uri); redir.is_ok()) {
+            uri = std::move(redir.value());
+            tab.current_uri = uri;
+            tab.address_input = uri.canonical_str(true);
+            tab.ephemeral_tor_session = is_onion_uri(uri);
+        }
     }
 
     tab.is_loading = true;
@@ -454,6 +471,10 @@ std::size_t Workspace::tick() {
         }
 
         auto& out = ingested.value();
+        if (out.document) {
+            (void)extension_host_.run_on_ingest(*out.document);
+        }
+
         if (link_store_ && out.document && !out.outbound_links.empty() && !target_tab->ephemeral_tor_session) {
             std::vector<std::pair<core::SpanRef, std::pair<core::SpanRef, core::LinkType>>> links;
             links.reserve(out.outbound_links.size());
@@ -591,6 +612,43 @@ void Workspace::open_graph_view(std::size_t pane_idx, std::size_t tab_idx) {
         tab.status_message = "Knowledge Graph: " + std::to_string(g.node_count()) +
                              " node(s), " + std::to_string(g.edge_count()) + " edge(s)";
         tab.attach_document(std::move(doc), link_store_.get(), {}, false);
+    }
+}
+
+ext::ExtensionLoadResult Workspace::load_extension_script(std::string_view name, std::string_view js_code) {
+    auto res = extension_host_.load_script(name, js_code);
+    if (res.ok) {
+        sync_extension_commands_to_bus();
+    }
+    return res;
+}
+
+std::size_t Workspace::load_extensions_from_directory(const std::filesystem::path& extensions_dir) {
+    const std::size_t count = extension_host_.load_directory(extensions_dir);
+    if (count > 0) {
+        sync_extension_commands_to_bus();
+    }
+    return count;
+}
+
+void Workspace::sync_extension_commands_to_bus() {
+    for (const auto& cmd : extension_host_.registered_commands()) {
+        const std::string cmd_id = cmd.id;
+        command_bus_.register_command(CommandEntry{
+            cmd.id,
+            "[EXT] " + cmd.label,
+            {},
+            [this, cmd_id]() {
+                auto* tab = active_tab();
+                core::XanaduDocument* doc = (tab != nullptr) ? tab->document.get() : nullptr;
+                const auto res = extension_host_.invoke_command(cmd_id, doc);
+                if (tab != nullptr) {
+                    tab->status_message = res.ok
+                        ? ("Extension command ran: " + cmd_id)
+                        : ("Extension error: " + res.error);
+                }
+            }
+        });
     }
 }
 
