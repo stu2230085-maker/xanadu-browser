@@ -1,3 +1,11 @@
+set(_net_private_libs
+    CURL::libcurl
+    ${XANADU_SQLITE3_TARGET}
+)
+if(WIN32)
+    list(APPEND _net_private_libs ws2_32)
+endif()
+
 xanadu_add_library(
     NAME net
     DAG_RANK 30
@@ -13,8 +21,7 @@ xanadu_add_library(
         Xanadu::privacy
         Threads::Threads
     PRIVATE_DEPS
-        CURL::libcurl
-        ${XANADU_SQLITE3_TARGET}
+        ${_net_private_libs}
 )
 
 xanadu_add_test(
