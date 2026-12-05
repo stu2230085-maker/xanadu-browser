@@ -85,6 +85,7 @@ add_subdirectory(libs/protocols)  # Rank 40
 add_subdirectory(libs/layout)     # Rank 40
 add_subdirectory(libs/js)         # Rank 45
 add_subdirectory(libs/ext)        # Rank 50
+add_subdirectory(libs/mcp)        # Rank 55
 add_subdirectory(libs/engine)     # Rank 60
 
 # ---------------------------------------------------------------------------
