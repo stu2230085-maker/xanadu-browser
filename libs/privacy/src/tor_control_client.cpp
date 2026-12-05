@@ -35,6 +35,12 @@ constexpr std::string_view kServerHashKey =
 constexpr std::string_view kClientHashKey =
     "Tor safe cookie authentication controller-to-server hash";
 
+#if defined(MSG_NOSIGNAL)
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;
+#endif
+
 #if defined(_WIN32)
 struct WsaGuard {
     WsaGuard() {
@@ -48,7 +54,7 @@ void ensure_wsa() {
 using NativeSocket = SOCKET;
 
 void close_native_socket(std::intptr_t s) noexcept {
-    if (s >= 0) {
+    if (s != -1) {
         ::closesocket(static_cast<NativeSocket>(s));
     }
 }
@@ -65,6 +71,22 @@ int poll_socket(std::intptr_t s, bool want_write, int timeout_ms) noexcept {
     return ::WSAPoll(&pfd, 1, timeout_ms);
 }
 
+int poll_connect(std::intptr_t s, int timeout_ms) noexcept {
+    // Windows WSAPoll() can fail to signal POLLOUT/POLLERR on refused non-blocking connect()
+    // until timeout expires; select() reports connection refusal immediately via exceptfds.
+    fd_set wfds;
+    fd_set efds;
+    FD_ZERO(&wfds);
+    FD_ZERO(&efds);
+    FD_SET(static_cast<NativeSocket>(s), &wfds);
+    FD_SET(static_cast<NativeSocket>(s), &efds);
+    timeval tv{};
+    const int clamped_ms = timeout_ms > 0 ? timeout_ms : 0;
+    tv.tv_sec = clamped_ms / 1000;
+    tv.tv_usec = (clamped_ms % 1000) * 1000;
+    return ::select(0, nullptr, &wfds, &efds, &tv);
+}
+
 bool last_error_in_progress() noexcept {
     const int err = ::WSAGetLastError();
     return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
@@ -73,7 +95,7 @@ bool last_error_in_progress() noexcept {
 void ensure_wsa() {}
 
 void close_native_socket(std::intptr_t s) noexcept {
-    if (s >= 0) {
+    if (s != -1) {
         ::close(static_cast<int>(s));
     }
 }
@@ -95,6 +117,10 @@ int poll_socket(std::intptr_t s, bool want_write, int timeout_ms) noexcept {
         rc = ::poll(&pfd, 1, timeout_ms);
     } while (rc < 0 && errno == EINTR);
     return rc;
+}
+
+int poll_connect(std::intptr_t s, int timeout_ms) noexcept {
+    return poll_socket(s, true, timeout_ms);
 }
 
 bool last_error_in_progress() noexcept {
@@ -170,9 +196,23 @@ TorControlClient& TorControlClient::operator=(TorControlClient&& other) noexcept
 }
 
 void TorControlClient::close() noexcept {
-    if (sock_ >= 0) {
+    if (sock_ != -1) {
         if (authenticated_) {
-            (void)send_all("QUIT\r\n");
+            // Best-effort single non-blocking QUIT so destruction never stalls on a hung peer.
+            constexpr std::string_view kQuit = "QUIT\r\n";
+#if defined(_WIN32)
+            (void)::send(
+                static_cast<NativeSocket>(sock_),
+                kQuit.data(),
+                static_cast<int>(kQuit.size()),
+                kSendFlags);
+#else
+            (void)::send(
+                static_cast<int>(sock_),
+                kQuit.data(),
+                kQuit.size(),
+                kSendFlags);
+#endif
         }
         close_native_socket(sock_);
         sock_ = -1;
@@ -220,7 +260,7 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
             break;
         }
         if (last_error_in_progress()) {
-            const int prc = poll_socket(s, true, config_.timeout_ms);
+            const int prc = poll_connect(s, config_.timeout_ms);
             if (prc > 0) {
                 int so_err = 0;
 #if defined(_WIN32)
@@ -246,7 +286,7 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
     }
 
     ::freeaddrinfo(res);
-    if (!connected || s < 0) {
+    if (!connected || s == -1) {
         return make_err(TorControlError::ConnectFailed);
     }
 
@@ -255,7 +295,7 @@ Result<std::monostate, TorControlError> TorControlClient::open_socket() {
 }
 
 Result<std::monostate, TorControlError> TorControlClient::send_all(std::string_view data) {
-    if (sock_ < 0) {
+    if (sock_ == -1) {
         return make_err(TorControlError::ConnectFailed);
     }
     std::size_t sent_total = 0;
@@ -272,13 +312,13 @@ Result<std::monostate, TorControlError> TorControlClient::send_all(std::string_v
             static_cast<SOCKET>(sock_),
             data.data() + sent_total,
             static_cast<int>(data.size() - sent_total),
-            0);
+            kSendFlags);
 #else
         const ssize_t n = ::send(
             static_cast<int>(sock_),
             data.data() + sent_total,
             data.size() - sent_total,
-            0);
+            kSendFlags);
 #endif
         if (n <= 0) {
             return make_err(TorControlError::ConnectFailed);

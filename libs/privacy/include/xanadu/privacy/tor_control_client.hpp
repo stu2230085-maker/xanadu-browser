@@ -58,7 +58,7 @@ public:
     [[nodiscard]] Result<TorBootstrapStatus, TorControlError> get_bootstrap_status();
     [[nodiscard]] Result<std::vector<TorCircuitInfo>, TorControlError> get_circuits();
 
-    [[nodiscard]] bool is_connected() const noexcept { return sock_ >= 0 && authenticated_; }
+    [[nodiscard]] bool is_connected() const noexcept { return sock_ != -1 && authenticated_; }
     [[nodiscard]] int seconds_until_newnym_ready() const noexcept;
 
     void close() noexcept;
