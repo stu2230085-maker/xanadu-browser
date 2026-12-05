@@ -7,6 +7,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -90,11 +91,153 @@ void XanaduApp::register_commands() {
             }
         }
     }});
+    bus.register_command({"ext.vim_toggle", "Toggle Vim Keyboard Navigation (j/k/f)", "", [this]() {
+        workspace_.settings().vim_mode_enabled = !workspace_.settings().vim_mode_enabled;
+        vim_nav_.set_enabled(workspace_.settings().vim_mode_enabled);
+    }});
+    bus.register_command({"ext.reload_dir", "Reload User Extensions from ./extensions/", "", [this]() {
+        workspace_.extension_host().unload_all();
+        const std::size_t n = workspace_.load_extensions_from_directory("extensions");
+        if (auto* tab = workspace_.active_tab(); tab != nullptr) {
+            tab->status_message = "Loaded " + std::to_string(n) + " extension(s) from ./extensions/";
+        }
+    }});
+
+    workspace_.sync_extension_commands_to_bus();
 }
 
 void XanaduApp::sync_omnibar_from_active_tab() {
     if (const auto* tab = workspace_.active_tab(); tab != nullptr) {
         copy_to_buf(omnibar_buf_, sizeof(omnibar_buf_), tab->address_input);
+    }
+}
+
+void XanaduApp::handle_vim_input() {
+    vim_nav_.set_enabled(workspace_.settings().vim_mode_enabled);
+    if (!vim_nav_.enabled() || command_palette_.is_open()) {
+        return;
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput || io.KeyCtrl || io.KeyAlt || io.KeySuper) {
+        return;
+    }
+
+    auto apply_action = [this](const ext::VimAction& act) {
+        auto* tab = workspace_.active_tab();
+        const std::size_t p_idx = workspace_.active_pane_index();
+        const std::size_t pane_count = workspace_.panes().size();
+        switch (act.kind) {
+            case ext::VimActionKind::None:
+            case ext::VimActionKind::EnterHintMode:
+            case ext::VimActionKind::ExitHintMode:
+                break;
+            case ext::VimActionKind::ScrollBy:
+                if (tab != nullptr) {
+                    const float max_scroll = std::max(
+                        0.0f, tab->layout_cache.total_height - tab->viewport_geom.screen_rect.h);
+                    tab->pending_scroll_target_y =
+                        std::clamp(tab->viewport_geom.scroll_y + act.delta_y, 0.0f, max_scroll);
+                }
+                break;
+            case ext::VimActionKind::ScrollTop:
+                if (tab != nullptr) tab->pending_scroll_target_y = 0.0f;
+                break;
+            case ext::VimActionKind::ScrollBottom:
+                if (tab != nullptr) {
+                    tab->pending_scroll_target_y = std::max(
+                        0.0f, tab->layout_cache.total_height - tab->viewport_geom.screen_rect.h);
+                }
+                break;
+            case ext::VimActionKind::FocusNextPane:
+                if (pane_count > 1) {
+                    workspace_.set_active_pane_index((p_idx + 1) % pane_count);
+                    sync_omnibar_from_active_tab();
+                }
+                break;
+            case ext::VimActionKind::FocusPrevPane:
+                if (pane_count > 1) {
+                    workspace_.set_active_pane_index((p_idx + pane_count - 1) % pane_count);
+                    sync_omnibar_from_active_tab();
+                }
+                break;
+            case ext::VimActionKind::NextTab:
+                if (p_idx < pane_count) {
+                    auto& pane = workspace_.panes()[p_idx];
+                    if (pane.tabs().size() > 1) {
+                        pane.set_active_tab_index((pane.active_tab_index() + 1) % pane.tabs().size());
+                        sync_omnibar_from_active_tab();
+                    }
+                }
+                break;
+            case ext::VimActionKind::PrevTab:
+                if (p_idx < pane_count) {
+                    auto& pane = workspace_.panes()[p_idx];
+                    if (pane.tabs().size() > 1) {
+                        const std::size_t n = pane.tabs().size();
+                        pane.set_active_tab_index((pane.active_tab_index() + n - 1) % n);
+                        sync_omnibar_from_active_tab();
+                    }
+                }
+                break;
+            case ext::VimActionKind::NewTab:
+                (void)workspace_.new_tab_in_pane(p_idx);
+                sync_omnibar_from_active_tab();
+                break;
+            case ext::VimActionKind::CloseTab:
+                if (p_idx < pane_count) {
+                    (void)workspace_.close_tab_in_pane(p_idx, workspace_.panes()[p_idx].active_tab_index());
+                    sync_omnibar_from_active_tab();
+                }
+                break;
+            case ext::VimActionKind::GoBack:
+                workspace_.go_back(p_idx);
+                sync_omnibar_from_active_tab();
+                break;
+            case ext::VimActionKind::GoForward:
+                workspace_.go_forward(p_idx);
+                sync_omnibar_from_active_tab();
+                break;
+            case ext::VimActionKind::OpenCommandPalette:
+                command_palette_.open();
+                break;
+            case ext::VimActionKind::OpenSearch:
+                inspector_open_ = true;
+                workspace_.navigate_active_tab("xanadu://search", true);
+                sync_omnibar_from_active_tab();
+                break;
+            case ext::VimActionKind::OpenGraph:
+                workspace_.navigate_active_tab("xanadu://graph", true);
+                graph_canvas_.request_fit();
+                sync_omnibar_from_active_tab();
+                break;
+            case ext::VimActionKind::NavigateHref:
+                if (!act.target_href.empty()) {
+                    workspace_.navigate_active_tab(act.target_href, true);
+                    sync_omnibar_from_active_tab();
+                }
+                break;
+        }
+    };
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        apply_action(vim_nav_.handle_escape());
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) {
+        apply_action(vim_nav_.handle_backspace());
+        return;
+    }
+
+    const auto* active = workspace_.active_tab();
+    const layout::LayoutOutput* lay_ptr = active ? &active->layout_cache : nullptr;
+    const layout::PaneViewportGeometry* vp_ptr = active ? &active->viewport_geom : nullptr;
+
+    for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
+        const ImWchar wch = io.InputQueueCharacters[i];
+        if (wch >= 32 && wch <= 126) {
+            apply_action(vim_nav_.handle_char(static_cast<char>(wch), lay_ptr, vp_ptr));
+        }
     }
 }
 
@@ -260,7 +403,6 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         ImGui::PopID();
 
         if (!graph_open_uri.empty()) {
-            // Open clicked graph node in adjacent pane when split, keeping the star-map visible!
             const std::size_t target_pane = (workspace_.panes().size() > 1)
                 ? ((pane_idx + 1) % workspace_.panes().size())
                 : pane_idx;
@@ -414,7 +556,6 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
     const bool win_hovered = ImGui::IsWindowHovered();
     bool pointer_on_image = false;
 
-    // Render laid-out images (with UV crop & drag-marquee selection for rectangular image transclusion)
     for (const auto& img : tab->layout_cache.images) {
         const ImVec2 p0(origin.x + img.doc_rect.x, origin.y + img.doc_rect.y);
         const ImVec2 p1(origin.x + img.doc_rect.right(), origin.y + img.doc_rect.bottom());
@@ -439,7 +580,6 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
                         label.data(), label.data() + label.size());
         }
 
-        // Interactive rectangular crop drag on non-transcluded source images
         const bool hovered_img = win_hovered && mouse.x >= p0.x && mouse.x <= p1.x &&
                                  mouse.y >= p0.y && mouse.y <= p1.y;
         if (hovered_img) {
@@ -524,6 +664,24 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         }
     }
 
+    // Vim 'f' link-hint badge overlay on the active pane
+    if (is_active_pane && vim_nav_.mode() == ext::VimMode::HintFollow) {
+        const std::string_view prefix = vim_nav_.hint_input();
+        for (const auto& hint : vim_nav_.active_hints()) {
+            if (!hint.label.starts_with(prefix)) continue;
+            std::string upper_label = hint.label;
+            for (char& c : upper_label) {
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+            const ImVec2 hp(origin.x + hint.doc_rect.x, origin.y + hint.doc_rect.y);
+            const ImVec2 badge_sz(static_cast<float>(upper_label.size()) * 9.0f + 8.0f, 17.0f);
+            dl->AddRectFilled(hp, ImVec2(hp.x + badge_sz.x, hp.y + badge_sz.y), IM_COL32(240, 180, 41, 245), 3.0f);
+            dl->AddRect(hp, ImVec2(hp.x + badge_sz.x, hp.y + badge_sz.y), IM_COL32(20, 24, 30, 255), 3.0f, 0, 1.2f);
+            dl->AddText(ImVec2(hp.x + 4.0f, hp.y + 1.0f), IM_COL32(16, 20, 26, 255),
+                        upper_label.data(), upper_label.data() + upper_label.size());
+        }
+    }
+
     if (win_hovered && !pointer_on_image && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         tab->selection_anchor = tab->layout_cache.span_rects.hit_test_byte_offset(
             mouse.x - origin.x, mouse.y - origin.y, font_manager_);
@@ -585,14 +743,25 @@ void XanaduApp::render_status_bar() {
         }
     }
 
+    std::string vim_str;
+    if (vim_nav_.enabled()) {
+        if (vim_nav_.mode() == ext::VimMode::HintFollow) {
+            vim_str = " [HINT:" + std::string(vim_nav_.hint_input()) + "]";
+        } else if (!vim_nav_.pending_keys().empty()) {
+            vim_str = " [VIM:" + std::string(vim_nav_.pending_keys()) + "]";
+        } else {
+            vim_str = " [VIM]";
+        }
+    }
+
     std::string span_str = active->document ? active->document->id().value : "(empty)";
     if (active->document && active->selection_range.has_value()) {
         span_str += " [" + std::to_string(active->selection_range->start_byte) + ".." +
                     std::to_string(active->selection_range->end_byte) + "]";
     }
     const double js_kb = static_cast<double>(active->last_js_stats.memory_used_bytes) / 1024.0;
-    ImGui::Text("[%s E%llu]  |  Span: %s  |  QuickJS: %.1f KiB (%.2f ms)  |  %s",
-        tor_mode_label, static_cast<unsigned long long>(epoch),
+    ImGui::Text("[%s E%llu]%s  |  Span: %s  |  QuickJS: %.1f KiB (%.2f ms)  |  %s",
+        tor_mode_label, static_cast<unsigned long long>(epoch), vim_str.c_str(),
         span_str.c_str(), js_kb, active->last_js_stats.last_exec_ms, active->status_message.c_str());
 }
 
@@ -617,6 +786,8 @@ void XanaduApp::render_frame() {
         (void)workspace_.new_tab_in_pane(workspace_.active_pane_index());
         sync_omnibar_from_active_tab();
     }
+
+    handle_vim_input();
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -706,6 +877,7 @@ int XanaduApp::run() {
     ImGui_ImplSDLRenderer3_Init(renderer);
 
     workspace_.restore_session_or_default();
+    (void)workspace_.load_extensions_from_directory("extensions");
     register_commands();
     sync_omnibar_from_active_tab();
 
