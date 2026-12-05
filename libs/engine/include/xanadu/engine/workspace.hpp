@@ -128,6 +128,11 @@ public:
     }
     std::string rotate_tor_circuits();
     privacy::TorBootstrapStatus refresh_tor_status();
+    bool request_rotate_tor_circuits_async();
+    bool request_refresh_tor_status_async();
+    [[nodiscard]] bool tor_control_busy() const noexcept {
+        return tor_control_busy_.load(std::memory_order_acquire);
+    }
     [[nodiscard]] const privacy::TorBootstrapStatus& last_tor_status() const noexcept {
         return last_tor_status_;
     }
@@ -147,9 +152,21 @@ private:
         bool persist_tor{false};
     };
 
+    enum class TorControlOperation {
+        RotateCircuits,
+        RefreshStatus
+    };
+
+    struct TorControlCompletion {
+        TorControlOperation operation{TorControlOperation::RefreshStatus};
+        std::string rotation_message;
+        privacy::TorBootstrapStatus status;
+    };
+
     void index_document_if_allowed(const TabState& tab);
     void capture_snapshot_if_allowed(const TabState& tab);
     void image_worker_loop();
+    void tor_control_worker_loop();
 
     std::filesystem::path db_path_;
     std::shared_ptr<core::BufferStore> buffer_store_;
@@ -170,6 +187,14 @@ private:
     std::unordered_set<std::string> image_attempted_uris_;
     bool image_worker_stop_{false};
     std::thread image_worker_;
+
+    std::atomic<bool> tor_control_busy_{false};
+    std::mutex tor_control_mutex_;
+    std::condition_variable tor_control_cv_;
+    std::deque<TorControlOperation> tor_control_jobs_;
+    std::deque<TorControlCompletion> tor_control_completions_;
+    bool tor_control_worker_stop_{false};
+    std::thread tor_control_worker_;
 
     layout::LayoutEngine layout_engine_;
     WorkspaceSettings settings_;

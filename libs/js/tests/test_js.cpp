@@ -11,7 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <string>
+#include <cstring>
 
 using namespace xanadu;
 
@@ -182,16 +182,20 @@ TEST_CASE("JsSandboxContext quantizes Date.now, new Date, and performance.now in
         for (let i = 0; i < 20; ++i) {
             const dNow = Date.now();
             const dObj = new Date().getTime();
+            const dCtorNow = new Date(0).constructor.now();
             const pNow = performance.now();
-            if ((dNow % 100) !== 0 || (dObj % 100) !== 0 || (pNow % 100) !== 0) {
+            if ((dNow % 100) !== 0 || (dObj % 100) !== 0 || (dCtorNow % 100) !== 0 || (pNow % 100) !== 0) {
                 allQuantized = false;
                 break;
             }
         }
         const explicitDate = new Date(1700000000123).getTime();
-        allQuantized && (explicitDate === 1700000000123) && (performance.timeOrigin % 100 === 0);
+        const ctorLocked = (new Date(0).constructor === Date) && (Date.prototype.constructor === Date);
+        const protoSafe = (typeof Object.getPrototypeOf(Date).now === 'undefined');
+        const instanceofOk = (new Date() instanceof Date);
+        allQuantized && ctorLocked && protoSafe && instanceofOk &&
+            (explicitDate === 1700000000123) && (performance.timeOrigin % 100 === 0);
     )JS");
     REQUIRE(res.ok);
     CHECK(res.return_value_or_error == "true");
 }
-

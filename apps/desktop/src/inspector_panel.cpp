@@ -1,13 +1,17 @@
 #include "inspector_panel.hpp"
+#include "texture_cache.hpp"
 
 #include <imgui.h>
+
+#include <chrono>
 
 namespace xanadu::ui {
 
 void InspectorPanel::render(
     bool& open,
     engine::Workspace& workspace,
-    const NavigateCallback& on_open_uri) const {
+    const NavigateCallback& on_open_uri,
+    TextureCache& texture_cache) {
 
     if (!open) return;
 
@@ -18,7 +22,49 @@ void InspectorPanel::render(
 
     ImGui::BeginChild("##InspectorPanel", ImVec2(292.0f, 0.0f), ImGuiChildFlags_Borders);
     ImGui::TextUnformatted("Xanadu Inspector");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Refresh")) {
+        read_cache_valid_ = false;
+    }
     ImGui::Separator();
+
+    const auto* active_document = active_tab == nullptr ? nullptr : active_tab->document.get();
+    const std::string document_id = active_document == nullptr ? std::string{} : active_document->id().value;
+    const std::uint64_t document_revision =
+        active_document == nullptr ? 0 : active_document->revision();
+    const std::string document_uri =
+        active_document == nullptr ? std::string{} : active_document->canonical_uri();
+    const auto now = std::chrono::steady_clock::now();
+    const bool cache_expired = now - cached_at_ >= std::chrono::seconds(1);
+    if (!read_cache_valid_ ||
+        cached_link_store_ != link_store ||
+        cached_document_id_ != document_id ||
+        cached_document_revision_ != document_revision ||
+        cached_document_uri_ != document_uri ||
+        cache_expired) {
+        cached_backlinks_.clear();
+        cached_notes_.clear();
+        cached_snapshots_.clear();
+        if (link_store != nullptr) {
+            if (active_document != nullptr) {
+                if (auto result = link_store->get_backlinks(active_document->id()); result.is_ok()) {
+                    cached_backlinks_ = std::move(result.value());
+                }
+            }
+            if (auto result = link_store->list_xanadu_documents(); result.is_ok()) {
+                cached_notes_ = std::move(result.value());
+            }
+        }
+        if (active_document != nullptr) {
+            cached_snapshots_ = workspace.list_snapshots_for_uri(document_uri, 16);
+        }
+        cached_link_store_ = link_store;
+        cached_document_id_ = document_id;
+        cached_document_revision_ = document_revision;
+        cached_document_uri_ = document_uri;
+        cached_at_ = now;
+        read_cache_valid_ = true;
+    }
 
     if (ImGui::CollapsingHeader("Full-Text Search (FTS5)", ImGuiTreeNodeFlags_DefaultOpen)) {
         static char search_buf[256] = "";
@@ -73,15 +119,29 @@ void InspectorPanel::render(
         }
         ImGui::Checkbox("Persist Tor History", &settings.persist_tor_history);
 
+        ImGui::BeginDisabled(workspace.tor_control_busy());
         if (ImGui::Button("New Circuit (NEWNYM)")) {
-            const std::string msg = workspace.rotate_tor_circuits();
-            if (auto* tab = workspace.active_tab(); tab != nullptr) {
-                tab->status_message = msg;
+            if (workspace.request_rotate_tor_circuits_async()) {
+                texture_cache.purge_ephemeral();
+                if (auto* tab = workspace.active_tab(); tab != nullptr) {
+                    tab->status_message = "Tor circuit rotation requested";
+                }
             }
         }
         ImGui::SameLine();
         if (ImGui::Button("Check Tor")) {
-            (void)workspace.refresh_tor_status();
+            if (workspace.request_refresh_tor_status_async()) {
+                if (auto* tab = workspace.active_tab(); tab != nullptr) {
+                    tab->status_message = "Checking Tor ControlPort...";
+                }
+            }
+        }
+        ImGui::EndDisabled();
+
+        if (workspace.tor_control_busy()) {
+            ImGui::TextDisabled("Tor control operation in progress...");
+        } else if (const int cooldown = pm->seconds_until_newnym_ready(); cooldown > 0) {
+            ImGui::TextDisabled("NEWNYM available in %d s", cooldown);
         }
 
         const auto& tor_st = workspace.last_tor_status();
@@ -127,9 +187,8 @@ void InspectorPanel::render(
 
     if (link_store != nullptr && ImGui::CollapsingHeader("Backlinks", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (active_tab != nullptr && active_tab->document != nullptr) {
-            auto bl_res = link_store->get_backlinks(active_tab->document->id());
-            if (bl_res.is_ok() && !bl_res.value().empty()) {
-                for (const auto& rec : bl_res.value()) {
+            if (!cached_backlinks_.empty()) {
+                for (const auto& rec : cached_backlinks_) {
                     const char* badge = (rec.type == core::LinkType::Transclusion) ? "[TRANS]" : "[LINK]";
                     std::string label = std::string(badge) + " " + rec.source.doc_id.value +
                                         "##bl" + std::to_string(rec.link_id);
@@ -148,8 +207,8 @@ void InspectorPanel::render(
     }
 
     if (link_store != nullptr && ImGui::CollapsingHeader("Local xanadu:// Notes", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (auto notes = link_store->list_xanadu_documents(); notes.is_ok() && !notes.value().empty()) {
-            for (const auto& uri : notes.value()) {
+        if (!cached_notes_.empty()) {
+            for (const auto& uri : cached_notes_) {
                 if (ImGui::Selectable(uri.c_str()) && on_open_uri) {
                     on_open_uri(uri);
                 }
@@ -161,7 +220,6 @@ void InspectorPanel::render(
 
     if (active_tab != nullptr && active_tab->document &&
         ImGui::CollapsingHeader("Time-Travel Snapshots", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const auto snaps = workspace.list_snapshots_for_uri(active_tab->document->canonical_uri(), 16);
         if (workspace.active_diff().has_value()) {
             const auto& d = *workspace.active_diff();
             ImGui::TextColored(ImVec4(0.94f, 0.71f, 0.16f, 1.0f),
@@ -171,17 +229,17 @@ void InspectorPanel::render(
                 workspace.clear_active_diff();
             }
         }
-        if (snaps.empty()) {
+        if (cached_snapshots_.empty()) {
             ImGui::TextDisabled("No snapshots stored for this URI (Tor/ephemeral excluded).");
         } else {
-            for (std::size_t i = 0; i < snaps.size(); ++i) {
-                const auto& s = snaps[i];
+            for (std::size_t i = 0; i < cached_snapshots_.size(); ++i) {
+                const auto& s = cached_snapshots_[i];
                 ImGui::PushID(static_cast<int>(s.snapshot_id));
                 ImGui::Text("#%lld  (%zu B)", static_cast<long long>(s.snapshot_id), s.byte_length);
-                if (i + 1 < snaps.size()) {
+                if (i + 1 < cached_snapshots_.size()) {
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Diff vs Prev")) {
-                        (void)workspace.open_diff_view(snaps[i + 1].snapshot_id, s.snapshot_id);
+                        (void)workspace.open_diff_view(cached_snapshots_[i + 1].snapshot_id, s.snapshot_id);
                     }
                 }
                 ImGui::PopID();

@@ -74,9 +74,19 @@ Workspace::Workspace(std::filesystem::path db_path, std::size_t fetch_workers)
         fetch_workers, net::FetchOptions{}, privacy_manager_, tofu_store_);
 
     image_worker_ = std::thread([this]() { image_worker_loop(); });
+    tor_control_worker_ = std::thread([this]() { tor_control_worker_loop(); });
 }
 
 Workspace::~Workspace() {
+    {
+        std::lock_guard<std::mutex> lock(tor_control_mutex_);
+        tor_control_worker_stop_ = true;
+    }
+    tor_control_cv_.notify_all();
+    if (tor_control_worker_.joinable()) {
+        tor_control_worker_.join();
+    }
+
     {
         std::lock_guard<std::mutex> lock(image_queue_mutex_);
         image_worker_stop_ = true;
@@ -366,6 +376,27 @@ void Workspace::go_forward(std::size_t pane_idx) {
 }
 
 std::size_t Workspace::tick() {
+    std::deque<TorControlCompletion> tor_completions;
+    {
+        std::lock_guard<std::mutex> lock(tor_control_mutex_);
+        tor_completions.swap(tor_control_completions_);
+    }
+    for (auto& completion : tor_completions) {
+        if (completion.operation == TorControlOperation::RotateCircuits) {
+            if (auto* tab = active_tab(); tab != nullptr) {
+                tab->status_message = std::move(completion.rotation_message);
+            }
+        } else {
+            last_tor_status_ = std::move(completion.status);
+            if (auto* tab = active_tab(); tab != nullptr) {
+                tab->status_message = last_tor_status_.connected
+                    ? "Tor ControlPort: " + last_tor_status_.summary
+                    : last_tor_status_.summary;
+            }
+        }
+        tor_control_busy_.store(false, std::memory_order_release);
+    }
+
     auto batch = fetch_pool_->drain_completed();
     std::size_t processed = 0;
 
@@ -719,6 +750,79 @@ privacy::TorBootstrapStatus Workspace::refresh_tor_status() {
         last_tor_status_.summary = "ControlPort offline";
     }
     return last_tor_status_;
+}
+
+bool Workspace::request_rotate_tor_circuits_async() {
+    bool expected = false;
+    if (!tor_control_busy_.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(tor_control_mutex_);
+        if (tor_control_worker_stop_) {
+            tor_control_busy_.store(false, std::memory_order_release);
+            return false;
+        }
+        tor_control_jobs_.push_back(TorControlOperation::RotateCircuits);
+    }
+    tor_control_cv_.notify_one();
+    return true;
+}
+
+bool Workspace::request_refresh_tor_status_async() {
+    bool expected = false;
+    if (!tor_control_busy_.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(tor_control_mutex_);
+        if (tor_control_worker_stop_) {
+            tor_control_busy_.store(false, std::memory_order_release);
+            return false;
+        }
+        tor_control_jobs_.push_back(TorControlOperation::RefreshStatus);
+    }
+    tor_control_cv_.notify_one();
+    return true;
+}
+
+void Workspace::tor_control_worker_loop() {
+    while (true) {
+        TorControlOperation operation;
+        {
+            std::unique_lock<std::mutex> lock(tor_control_mutex_);
+            tor_control_cv_.wait(lock, [this]() {
+                return tor_control_worker_stop_ || !tor_control_jobs_.empty();
+            });
+            if (tor_control_worker_stop_) {
+                return;
+            }
+            operation = tor_control_jobs_.front();
+            tor_control_jobs_.pop_front();
+        }
+
+        TorControlCompletion completion;
+        completion.operation = operation;
+        if (operation == TorControlOperation::RotateCircuits) {
+            completion.rotation_message = rotate_tor_circuits();
+        } else if (privacy_manager_) {
+            auto result = privacy_manager_->query_tor_status();
+            if (result.is_ok()) {
+                completion.status = std::move(result.value());
+            } else {
+                completion.status.summary = "ControlPort offline";
+            }
+        } else {
+            completion.status.summary = "PrivacyManager not initialized";
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(tor_control_mutex_);
+            tor_control_completions_.push_back(std::move(completion));
+        }
+    }
 }
 
 bool Workspace::transclude_into_tab(

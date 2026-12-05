@@ -58,9 +58,11 @@ void XanaduApp::register_commands() {
         sync_omnibar_from_active_tab();
     }});
     bus.register_command({"tor.newnym", "New Tor Circuit (SIGNAL NEWNYM)", "", [this]() {
-        const std::string msg = workspace_.rotate_tor_circuits();
-        if (auto* tab = workspace_.active_tab(); tab != nullptr) {
-            tab->status_message = msg;
+        if (workspace_.request_rotate_tor_circuits_async()) {
+            texture_cache_.purge_ephemeral();
+            if (auto* tab = workspace_.active_tab(); tab != nullptr) {
+                tab->status_message = "Tor circuit rotation requested";
+            }
         }
     }});
     bus.register_command({"tor.toggle_only", "Toggle Tor-Only Routing Mode", "", [this]() {
@@ -112,7 +114,7 @@ void XanaduApp::render_omnibar() {
     }
 
     ImGui::SameLine();
-    const float right_buttons_w = 345.0f;
+    const float right_buttons_w = 420.0f;
     ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - right_buttons_w));
     if (ImGui::InputTextWithHint("##Omnibar", "https://, gopher://, .onion, file://, xanadu://...",
             omnibar_buf_, sizeof(omnibar_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -130,15 +132,27 @@ void XanaduApp::render_omnibar() {
     if (tor_active) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.22f, 0.65f, 1.0f));
     }
+    ImGui::BeginDisabled(workspace_.tor_control_busy());
     if (ImGui::Button("NEWNYM")) {
-        texture_cache_.purge_ephemeral();
-        const std::string msg = workspace_.rotate_tor_circuits();
-        if (auto* tab = workspace_.active_tab(); tab != nullptr) {
-            tab->status_message = msg;
+        if (workspace_.request_rotate_tor_circuits_async()) {
+            texture_cache_.purge_ephemeral();
+            if (auto* tab = workspace_.active_tab(); tab != nullptr) {
+                tab->status_message = "Tor circuit rotation requested";
+            }
         }
     }
+    ImGui::EndDisabled();
     if (tor_active) {
         ImGui::PopStyleColor();
+    }
+    ImGui::SameLine();
+    if (workspace_.tor_control_busy()) {
+        ImGui::TextDisabled("Tor busy");
+    } else if (const auto& pm = workspace_.privacy_manager(); pm != nullptr) {
+        const int cooldown = pm->seconds_until_newnym_ready();
+        if (cooldown > 0) {
+            ImGui::TextDisabled("NEWNYM %ds", cooldown);
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("+Tab")) {
@@ -596,7 +610,7 @@ void XanaduApp::render_frame() {
         inspector_panel_.render(inspector_open_, workspace_, [this](const std::string& uri) {
             workspace_.navigate_active_tab(uri, true);
             sync_omnibar_from_active_tab();
-        });
+        }, texture_cache_);
     }
 
     if (workspace_.link_store() != nullptr) {

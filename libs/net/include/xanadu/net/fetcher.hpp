@@ -67,7 +67,7 @@ struct NetError {
     NetErrorKind kind{NetErrorKind::InternalError};
     std::string message;
     int os_or_curl_code{0};
-    std::optional<TofuCheckResult> tofu_mismatch;
+    std::optional<TofuCheckResult> tofu_mismatch{};
 };
 
 // Process-wide RAII guard for libcurl initialization. Construct once on the main thread before spawning workers.

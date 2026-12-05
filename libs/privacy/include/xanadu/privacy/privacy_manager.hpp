@@ -7,6 +7,7 @@
 #include <xanadu/privacy/tracker_blocker.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -46,7 +47,8 @@ public:
         bool routed_via_tor);
 
     // Rotates StreamIsolationManager epoch immediately and sends SIGNAL NEWNYM if ControlPort is reachable.
-    [[nodiscard]] Result<std::uint64_t, TorControlError> rotate_identity();
+    [[nodiscard]] Result<std::uint64_t, TorControlError> rotate_identity(bool respect_cooldown = false);
+    [[nodiscard]] int seconds_until_newnym_ready() const noexcept;
     [[nodiscard]] Result<TorBootstrapStatus, TorControlError> query_tor_status() const;
 
     void set_routing_mode(RoutingMode mode);
@@ -75,6 +77,7 @@ private:
     TrackerBlocker blocker_;
     TorControlConfig control_cfg_;
     TorProcessManager process_manager_;
+    std::optional<std::chrono::steady_clock::time_point> last_newnym_sent_;
     std::atomic<bool> tracker_blocking_enabled_{true};
 
     std::atomic<std::uint64_t> requests_tor_{0};

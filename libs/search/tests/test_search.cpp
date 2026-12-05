@@ -86,14 +86,38 @@ TEST_CASE("SearchIndex FTS5 trigram indexes Japanese/English and returns exact U
         CHECK(h_ascii.value()[0].matched_span.doc_id == note_doc->id());
     }
 
-    SUBCASE("Origin kind bitmask filters protocols accurately") {
-        search::SearchQuery q;
-        q.text = "search";
-        q.origin_kind_mask = 1U << static_cast<std::uint32_t>(core::DocumentOriginKind::GopherText);
-        auto hits = idx.search(q);
-        REQUIRE(hits.is_ok());
-        REQUIRE(hits.value().size() == 1);
-        CHECK(hits.value()[0].canonical_uri == "gopher://gopher.floodgap.com/0/about");
+    SUBCASE("Origin kind bitmask filters protocols in SQL before LIMIT") {
+        // Add 10 high-scoring WebHtml docs containing "search" and "qx" so post-LIMIT filtering would miss Gopher.
+        for (int i = 0; i < 10; ++i) {
+            const std::string uri = "https://example.org/many/" + std::to_string(i);
+            auto d = core::XanaduDocument::create_immutable_snapshot(
+                uri,
+                "search search qx doc " + std::to_string(i),
+                core::DocumentOriginKind::WebHtml,
+                "search search search qx web filler " + std::to_string(i),
+                store).value();
+            REQUIRE(idx.index_document(*d, {uri, "example.org"}).is_ok());
+        }
+
+        // FTS5 path with tight limit=1 must still find the sole GopherText doc
+        search::SearchQuery q_fts;
+        q_fts.text = "search";
+        q_fts.origin_kind_mask = 1U << static_cast<std::uint32_t>(core::DocumentOriginKind::GopherText);
+        q_fts.limit = 1;
+        auto hits_fts = idx.search(q_fts);
+        REQUIRE(hits_fts.is_ok());
+        REQUIRE(hits_fts.value().size() == 1);
+        CHECK(hits_fts.value()[0].canonical_uri == "gopher://gopher.floodgap.com/0/about");
+
+        // Short-query LIKE path with tight limit=1 must still find the XanaduNote doc
+        search::SearchQuery q_short;
+        q_short.text = "qx";
+        q_short.origin_kind_mask = 1U << static_cast<std::uint32_t>(core::DocumentOriginKind::XanaduNote);
+        q_short.limit = 1;
+        auto hits_short = idx.search(q_short);
+        REQUIRE(hits_short.is_ok());
+        REQUIRE(hits_short.value().size() == 1);
+        CHECK(hits_short.value()[0].canonical_uri == "xanadu://notes/research");
     }
 
     SUBCASE("Updating and removing documents keeps FTS5 index synchronized") {

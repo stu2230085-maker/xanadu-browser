@@ -1,5 +1,6 @@
 #include <xanadu/media/image_cache.hpp>
 
+#include <cctype>
 #include <cstring>
 #include <limits>
 #include <list>
@@ -13,6 +14,37 @@ bool stb_probe_info(const std::uint8_t* data, int len, int* out_w, int* out_h, i
 std::uint8_t* stb_decode_rgba(const std::uint8_t* data, int len, int* out_w, int* out_h) noexcept;
 void stb_free_pixels(std::uint8_t* pixels) noexcept;
 } // namespace detail
+
+namespace {
+
+std::string normalize_domain(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    while (!out.empty() && out.back() == '.') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::string make_partition_key(
+    const privacy::IsolationContext& ctx,
+    std::string_view canonical_uri) {
+    const std::string domain = normalize_domain(ctx.first_party_domain);
+    std::string key;
+    key.reserve(32 + domain.size() + canonical_uri.size());
+    key += "p:";
+    key += std::to_string(ctx.tab_id);
+    key.push_back('|');
+    key += domain;
+    key.push_back('|');
+    key.append(canonical_uri.data(), canonical_uri.size());
+    return key;
+}
+
+} // namespace
 
 Result<DecodedImage, MediaError> decode_image_bytes(
     std::span<const std::uint8_t> encoded_bytes,
@@ -69,7 +101,8 @@ Result<DecodedImage, MediaError> decode_image_bytes(
 
 struct ImageCache::Impl {
     struct Entry {
-        std::string uri;
+        std::string cache_key;
+        std::string canonical_uri;
         std::shared_ptr<const DecodedImage> image;
     };
 
@@ -89,9 +122,34 @@ struct ImageCache::Impl {
         while (!lru_list.empty() && (current_bytes + incoming_bytes > max_bytes)) {
             const auto& back = lru_list.back();
             current_bytes -= back.image->byte_size();
-            index.erase(back.uri);
+            index.erase(back.cache_key);
             lru_list.pop_back();
         }
+    }
+
+    std::shared_ptr<const DecodedImage> put_locked(
+        std::string cache_key,
+        std::string canonical_uri,
+        DecodedImage image) {
+        image.generation = next_generation++;
+        auto shared = std::make_shared<const DecodedImage>(std::move(image));
+
+        if (auto it = index.find(cache_key); it != index.end()) {
+            current_bytes -= it->second->image->byte_size();
+            lru_list.erase(it->second);
+            index.erase(it);
+        }
+
+        if (shared->byte_size() > max_bytes) {
+            // Larger than entire cache budget: still return decoded image to caller, do not pin in LRU.
+            return shared;
+        }
+
+        evict_to_fit_locked(shared->byte_size());
+        lru_list.push_front(Entry{cache_key, std::move(canonical_uri), shared});
+        index.emplace(std::move(cache_key), lru_list.begin());
+        current_bytes += shared->byte_size();
+        return shared;
     }
 };
 
@@ -102,31 +160,33 @@ ImageCache::~ImageCache() = default;
 
 std::shared_ptr<const DecodedImage> ImageCache::put(std::string canonical_uri, DecodedImage image) {
     std::lock_guard lock(impl_->mutex);
-    image.generation = impl_->next_generation++;
-    auto shared = std::make_shared<const DecodedImage>(std::move(image));
-
-    if (auto it = impl_->index.find(canonical_uri); it != impl_->index.end()) {
-        impl_->current_bytes -= it->second->image->byte_size();
-        impl_->lru_list.erase(it->second);
-        impl_->index.erase(it);
-    }
-
-    if (shared->byte_size() > impl_->max_bytes) {
-        // Larger than entire cache budget: still return decoded image to caller, do not pin in LRU.
-        return shared;
-    }
-
-    impl_->evict_to_fit_locked(shared->byte_size());
-    impl_->lru_list.push_front(Impl::Entry{canonical_uri, shared});
-    impl_->index.emplace(std::move(canonical_uri), impl_->lru_list.begin());
-    impl_->current_bytes += shared->byte_size();
-    return shared;
+    std::string key = canonical_uri;
+    return impl_->put_locked(std::move(key), std::move(canonical_uri), std::move(image));
 }
 
 std::shared_ptr<const DecodedImage> ImageCache::get(std::string_view canonical_uri) {
     std::lock_guard lock(impl_->mutex);
     const std::string key(canonical_uri);
-    auto it = impl_->index.find(key);
+    if (auto it = impl_->index.find(key); it != impl_->index.end()) {
+        impl_->lru_list.splice(impl_->lru_list.begin(), impl_->lru_list, it->second);
+        return it->second->image;
+    }
+    // Presentation fallback: allow UI renderer to display most-recent partitioned entry for this URI.
+    for (auto it = impl_->lru_list.begin(); it != impl_->lru_list.end(); ++it) {
+        if (it->canonical_uri == canonical_uri) {
+            impl_->lru_list.splice(impl_->lru_list.begin(), impl_->lru_list, it);
+            return it->image;
+        }
+    }
+    return nullptr;
+}
+
+std::shared_ptr<const DecodedImage> ImageCache::get(
+    std::string_view canonical_uri,
+    const privacy::IsolationContext& isolation_ctx) {
+    std::lock_guard lock(impl_->mutex);
+    const std::string part_key = make_partition_key(isolation_ctx, canonical_uri);
+    auto it = impl_->index.find(part_key);
     if (it == impl_->index.end()) {
         return nullptr;
     }
@@ -137,7 +197,23 @@ std::shared_ptr<const DecodedImage> ImageCache::get(std::string_view canonical_u
 std::optional<ImageDimensions> ImageCache::dimensions_of(std::string_view canonical_uri) const {
     std::lock_guard lock(impl_->mutex);
     const std::string key(canonical_uri);
-    auto it = impl_->index.find(key);
+    if (auto it = impl_->index.find(key); it != impl_->index.end()) {
+        return it->second->image->dimensions();
+    }
+    for (const auto& entry : impl_->lru_list) {
+        if (entry.canonical_uri == canonical_uri) {
+            return entry.image->dimensions();
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<ImageDimensions> ImageCache::dimensions_of(
+    std::string_view canonical_uri,
+    const privacy::IsolationContext& isolation_ctx) const {
+    std::lock_guard lock(impl_->mutex);
+    const std::string part_key = make_partition_key(isolation_ctx, canonical_uri);
+    auto it = impl_->index.find(part_key);
     if (it == impl_->index.end()) {
         return std::nullopt;
     }
@@ -151,8 +227,10 @@ Result<std::shared_ptr<const DecodedImage>, MediaError> ImageCache::fetch_and_ca
     bool user_opted_in_tor_persistence,
     std::stop_token stop_token) {
 
-    const std::string key = uri.canonical_str(false);
-    if (auto cached = get(key); cached != nullptr) {
+    const std::string canonical_key = uri.canonical_str(false);
+    // Strict cache partitioning: only reuse entries fetched within the exact same
+    // (tab_id, first_party_domain) isolation context.
+    if (auto cached = get(canonical_key, isolation_ctx); cached != nullptr) {
         return cached;
     }
 
@@ -185,7 +263,10 @@ Result<std::shared_ptr<const DecodedImage>, MediaError> ImageCache::fetch_and_ca
 
     auto img = std::move(dec_res.value());
     img.ephemeral_tor = !privacy::PersistenceGuard::allow_disk_write(priv_ctx);
-    return put(key, std::move(img));
+
+    const std::string part_key = make_partition_key(isolation_ctx, canonical_key);
+    std::lock_guard lock(impl_->mutex);
+    return impl_->put_locked(part_key, canonical_key, std::move(img));
 }
 
 void ImageCache::purge_ephemeral() noexcept {
@@ -193,7 +274,7 @@ void ImageCache::purge_ephemeral() noexcept {
     for (auto it = impl_->lru_list.begin(); it != impl_->lru_list.end();) {
         if (it->image->ephemeral_tor) {
             impl_->current_bytes -= it->image->byte_size();
-            impl_->index.erase(it->uri);
+            impl_->index.erase(it->cache_key);
             it = impl_->lru_list.erase(it);
         } else {
             ++it;

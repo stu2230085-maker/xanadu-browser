@@ -563,6 +563,14 @@ Result<FetchResponse, NetError> Fetcher::fetch(
                         }
                     }
 
+                    // Symmetric with GeminiClient: require explicit user navigation across HTTP(S) -> Gemini boundary.
+                    if (next_uri.scheme == Scheme::Gemini) {
+                        return make_err(NetError{
+                            NetErrorKind::InvalidUri,
+                            "Cross-scheme redirect to gemini:// requires manual navigation",
+                            resp.status_code});
+                    }
+
                     current_referer = decision.strip_referer ? std::string{} : current_uri.canonical_str(false);
                     current_uri = next_uri;
                     continue;
