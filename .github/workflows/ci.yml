@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-headless:
+    name: Linux Headless (GCC + Ninja + ctest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            pkg-config \
+            libcurl4-openssl-dev \
+            libsqlite3-dev
+
+      - name: Configure (Headless + Tests)
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DXANADU_BUILD_TESTS=ON \
+            -DXANADU_BUILD_UI=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run unit tests (ctest)
+        run: ctest --test-dir build --output-on-failure --timeout 60
+
+      - name: CLI smoke test
+        run: ./build/apps/cli/xanadu-cli --help
+
+  windows-desktop:
+    name: Windows Desktop & CLI (MSVC + vcpkg + ctest)
+    runs-on: windows-latest
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: D:\vcpkg_cache
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: D:\vcpkg_cache
+          key: vcpkg-win-x64-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-win-x64-
+
+      - name: Prepare vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
+
+      - name: Configure (Desktop UI + CLI + Tests)
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DXANADU_BUILD_TESTS=ON `
+            -DXANADU_BUILD_UI=ON
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --parallel
+
+      - name: Run unit tests (ctest)
+        shell: pwsh
+        run: ctest --test-dir build --output-on-failure --timeout 60
+
+      - name: Stage Windows executables and DLLs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/apps/desktop/*.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item build/apps/desktop/*.dll dist/ -ErrorAction SilentlyContinue
+          Copy-Item build/apps/cli/*.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item build/apps/cli/*.dll dist/ -ErrorAction SilentlyContinue
+          Get-ChildItem dist
+
+      - name: Upload Windows binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xanadu-browser-windows-x64
+          path: dist/
+          retention-days: 14
