@@ -5,6 +5,7 @@
 #include <xanadu/foundation/result.hpp>
 #include <xanadu/core/span.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -61,6 +62,7 @@ public:
     [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> get_forward_links(const DocumentId& source_doc) const;
     [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> get_backlinks(const DocumentId& target_doc) const;
     [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> get_backlinks_overlapping(const SpanRef& target_span) const;
+    [[nodiscard]] Result<std::vector<LinkRecord>, CoreError> list_all_links(std::size_t limit = 4096) const;
 
     // Rectangular image transclusion persistence (ImageSpanRef)
     Result<std::int64_t, CoreError> put_image_transclusion(
@@ -71,6 +73,8 @@ public:
         const DocumentId& source_doc) const;
     [[nodiscard]] Result<std::vector<ImageTransclusionRecord>, CoreError> get_image_backlinks(
         const DocumentId& origin_doc) const;
+    [[nodiscard]] Result<std::vector<ImageTransclusionRecord>, CoreError> list_all_image_transclusions(
+        std::size_t limit = 2048) const;
 
     // Local xanadu:// synthesis note persistence (transactional with BufferStore snapshots + pieces + annotations).
     Result<std::monostate, CoreError> save_xanadu_document(const XanaduDocument& doc);

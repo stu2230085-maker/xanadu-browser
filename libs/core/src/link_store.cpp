@@ -47,6 +47,21 @@ LinkRecord row_to_link_record(sqlite3_stmt* stmt) {
     return rec;
 }
 
+ImageTransclusionRecord row_to_image_transclusion_record(sqlite3_stmt* stmt) {
+    ImageTransclusionRecord rec;
+    rec.link_id = sqlite3_column_int64(stmt, 0);
+    rec.source_doc_id = DocumentId{col_text(stmt, 1)};
+    rec.source_offset = static_cast<std::uint32_t>(sqlite3_column_int64(stmt, 2));
+    rec.target_image.image_uri = col_text(stmt, 3);
+    rec.target_image.origin_doc_id = DocumentId{col_text(stmt, 4)};
+    rec.target_image.crop.x = static_cast<float>(sqlite3_column_double(stmt, 5));
+    rec.target_image.crop.y = static_cast<float>(sqlite3_column_double(stmt, 6));
+    rec.target_image.crop.w = static_cast<float>(sqlite3_column_double(stmt, 7));
+    rec.target_image.crop.h = static_cast<float>(sqlite3_column_double(stmt, 8));
+    rec.created_at_unix_ms = sqlite3_column_int64(stmt, 9);
+    return rec;
+}
+
 } // namespace
 
 struct LinkStore::Impl {
@@ -234,6 +249,32 @@ Result<std::vector<LinkRecord>, CoreError> LinkStore::get_backlinks_overlapping(
     sqlite3_bind_text(guard.stmt, 1, target_span.doc_id.value.data(), static_cast<int>(target_span.doc_id.value.size()), SQLITE_TRANSIENT);
     sqlite3_bind_int64(guard.stmt, 2, target_span.end_offset());
     sqlite3_bind_int64(guard.stmt, 3, target_span.byte_offset);
+
+    std::vector<LinkRecord> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(guard.stmt)) == SQLITE_ROW) {
+        out.push_back(row_to_link_record(guard.stmt));
+    }
+    if (rc != SQLITE_DONE) {
+        return make_err(CoreError::DatabaseError);
+    }
+    return out;
+}
+
+Result<std::vector<LinkRecord>, CoreError> LinkStore::list_all_links(std::size_t limit) const {
+    if (!impl_ || impl_->db == nullptr) {
+        return make_err(CoreError::DatabaseError);
+    }
+    constexpr const char* kSql =
+        "SELECT link_id, source_doc_id, source_offset, source_length, "
+        "target_doc_id, target_offset, target_length, link_type, created_at_unix_ms "
+        "FROM links ORDER BY created_at_unix_ms DESC, link_id DESC LIMIT ?;";
+
+    StmtGuard guard;
+    if (sqlite3_prepare_v2(impl_->db, kSql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
+        return make_err(CoreError::DatabaseError);
+    }
+    sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(limit));
 
     std::vector<LinkRecord> out;
     int rc = SQLITE_OK;
@@ -620,18 +661,7 @@ Result<std::vector<ImageTransclusionRecord>, CoreError> LinkStore::get_image_tra
     std::vector<ImageTransclusionRecord> out;
     int rc = SQLITE_OK;
     while ((rc = sqlite3_step(q.stmt)) == SQLITE_ROW) {
-        ImageTransclusionRecord rec;
-        rec.link_id = sqlite3_column_int64(q.stmt, 0);
-        rec.source_doc_id = DocumentId{col_text(q.stmt, 1)};
-        rec.source_offset = static_cast<std::uint32_t>(sqlite3_column_int64(q.stmt, 2));
-        rec.target_image.image_uri = col_text(q.stmt, 3);
-        rec.target_image.origin_doc_id = DocumentId{col_text(q.stmt, 4)};
-        rec.target_image.crop.x = static_cast<float>(sqlite3_column_double(q.stmt, 5));
-        rec.target_image.crop.y = static_cast<float>(sqlite3_column_double(q.stmt, 6));
-        rec.target_image.crop.w = static_cast<float>(sqlite3_column_double(q.stmt, 7));
-        rec.target_image.crop.h = static_cast<float>(sqlite3_column_double(q.stmt, 8));
-        rec.created_at_unix_ms = sqlite3_column_int64(q.stmt, 9);
-        out.push_back(std::move(rec));
+        out.push_back(row_to_image_transclusion_record(q.stmt));
     }
     if (rc != SQLITE_DONE) {
         return make_err(CoreError::DatabaseError);
@@ -653,18 +683,32 @@ Result<std::vector<ImageTransclusionRecord>, CoreError> LinkStore::get_image_bac
     std::vector<ImageTransclusionRecord> out;
     int rc = SQLITE_OK;
     while ((rc = sqlite3_step(q.stmt)) == SQLITE_ROW) {
-        ImageTransclusionRecord rec;
-        rec.link_id = sqlite3_column_int64(q.stmt, 0);
-        rec.source_doc_id = DocumentId{col_text(q.stmt, 1)};
-        rec.source_offset = static_cast<std::uint32_t>(sqlite3_column_int64(q.stmt, 2));
-        rec.target_image.image_uri = col_text(q.stmt, 3);
-        rec.target_image.origin_doc_id = DocumentId{col_text(q.stmt, 4)};
-        rec.target_image.crop.x = static_cast<float>(sqlite3_column_double(q.stmt, 5));
-        rec.target_image.crop.y = static_cast<float>(sqlite3_column_double(q.stmt, 6));
-        rec.target_image.crop.w = static_cast<float>(sqlite3_column_double(q.stmt, 7));
-        rec.target_image.crop.h = static_cast<float>(sqlite3_column_double(q.stmt, 8));
-        rec.created_at_unix_ms = sqlite3_column_int64(q.stmt, 9);
-        out.push_back(std::move(rec));
+        out.push_back(row_to_image_transclusion_record(q.stmt));
+    }
+    if (rc != SQLITE_DONE) {
+        return make_err(CoreError::DatabaseError);
+    }
+    return out;
+}
+
+Result<std::vector<ImageTransclusionRecord>, CoreError> LinkStore::list_all_image_transclusions(
+    std::size_t limit) const {
+    if (!impl_ || impl_->db == nullptr) {
+        return make_err(CoreError::DatabaseError);
+    }
+    constexpr const char* kSelectSql =
+        "SELECT link_id, source_doc_id, source_offset, image_uri, origin_doc_id, crop_x, crop_y, crop_w, crop_h, created_at_ms "
+        "FROM image_transclusions ORDER BY created_at_ms DESC, link_id DESC LIMIT ?;";
+    StmtGuard q;
+    if (sqlite3_prepare_v2(impl_->db, kSelectSql, -1, &q.stmt, nullptr) != SQLITE_OK) {
+        return make_err(CoreError::DatabaseError);
+    }
+    sqlite3_bind_int64(q.stmt, 1, static_cast<sqlite3_int64>(limit));
+
+    std::vector<ImageTransclusionRecord> out;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(q.stmt)) == SQLITE_ROW) {
+        out.push_back(row_to_image_transclusion_record(q.stmt));
     }
     if (rc != SQLITE_DONE) {
         return make_err(CoreError::DatabaseError);

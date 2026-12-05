@@ -3,6 +3,7 @@
 #include "bridge_renderer.hpp"
 #include "command_palette.hpp"
 #include "font_manager.hpp"
+#include "graph_canvas.hpp"
 #include "inspector_panel.hpp"
 #include "texture_cache.hpp"
 
@@ -51,6 +52,7 @@ private:
     engine::Workspace workspace_;
     FontManager font_manager_;
     TextureCache texture_cache_;
+    GraphCanvas graph_canvas_;
     BridgeRenderer bridge_renderer_;
     InspectorPanel inspector_panel_;
     CommandPalette command_palette_;

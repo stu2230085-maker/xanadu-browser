@@ -7,6 +7,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -77,6 +78,11 @@ void XanaduApp::register_commands() {
         workspace_.navigate_active_tab("xanadu://search", true);
         sync_omnibar_from_active_tab();
     }});
+    bus.register_command({"graph.open", "Knowledge Graph View (xanadu://graph)", "Ctrl+Shift+G", [this]() {
+        workspace_.navigate_active_tab("xanadu://graph", true);
+        graph_canvas_.request_fit();
+        sync_omnibar_from_active_tab();
+    }});
     bus.register_command({"versioning.diff", "Time-Travel: Diff Latest 2 Snapshots", "", [this]() {
         if (!workspace_.open_latest_diff_for_active_tab()) {
             if (auto* tab = workspace_.active_tab(); tab != nullptr) {
@@ -114,9 +120,9 @@ void XanaduApp::render_omnibar() {
     }
 
     ImGui::SameLine();
-    const float right_buttons_w = 420.0f;
+    const float right_buttons_w = 468.0f;
     ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - right_buttons_w));
-    if (ImGui::InputTextWithHint("##Omnibar", "https://, gopher://, .onion, file://, xanadu://...",
+    if (ImGui::InputTextWithHint("##Omnibar", "https://, gopher://, gemini://, .onion, xanadu://graph...",
             omnibar_buf_, sizeof(omnibar_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
         workspace_.navigate_active_tab(omnibar_buf_, true);
     }
@@ -124,6 +130,12 @@ void XanaduApp::render_omnibar() {
     ImGui::SameLine();
     if (ImGui::Button("Go")) {
         workspace_.navigate_active_tab(omnibar_buf_, true);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Graph")) {
+        workspace_.navigate_active_tab("xanadu://graph", true);
+        graph_canvas_.request_fit();
+        sync_omnibar_from_active_tab();
     }
     ImGui::SameLine();
     const bool tor_active = (workspace_.privacy_manager() &&
@@ -236,6 +248,30 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
         ImGui::TextDisabled("(Loading...)");
     }
 
+    // Dedicated interactive Knowledge Graph View when showing xanadu://graph
+    if (tab->current_uri.scheme == net::Scheme::Xanadu && tab->current_uri.host == "graph") {
+        ImGui::Separator();
+        std::string graph_open_uri;
+        graph_canvas_.render(
+            workspace_.knowledge_graph_mut(),
+            [&](const std::string& uri) { graph_open_uri = uri; },
+            [this]() { (void)workspace_.rebuild_knowledge_graph(); });
+        ImGui::EndChild();
+        ImGui::PopID();
+
+        if (!graph_open_uri.empty()) {
+            // Open clicked graph node in adjacent pane when split, keeping the star-map visible!
+            const std::size_t target_pane = (workspace_.panes().size() > 1)
+                ? ((pane_idx + 1) % workspace_.panes().size())
+                : pane_idx;
+            workspace_.navigate_tab(
+                target_pane, workspace_.panes()[target_pane].active_tab_index(), graph_open_uri, true);
+            workspace_.set_active_pane_index(target_pane);
+            sync_omnibar_from_active_tab();
+        }
+        return;
+    }
+
     if (tab->pending_tofu_mismatch.has_value()) {
         const auto& mm = *tab->pending_tofu_mismatch;
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.32f, 0.10f, 0.10f, 1.0f));
@@ -305,8 +341,8 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
             int dummy = 1;
             ImGui::SetDragDropPayload(kImageTransclusionDndType, &dummy, sizeof(dummy));
             ImGui::Text("Transclude Image Crop (%.0f%% x %.0f%%)",
-                        active_image_crop_->crop.w * 100.0f,
-                        active_image_crop_->crop.h * 100.0f);
+                        static_cast<double>(active_image_crop_->crop.w * 100.0f),
+                        static_cast<double>(active_image_crop_->crop.h * 100.0f));
             ImGui::EndDragDropSource();
         }
     }
@@ -431,8 +467,8 @@ void XanaduApp::render_pane(std::size_t pane_idx, float width_px) {
                     const float cur_v = std::clamp((mouse.y - p0.y) / std::max(1.0f, img.doc_rect.h), 0.0f, 1.0f);
                     const float x0 = std::min(active_image_crop_->start_u, cur_u);
                     const float y0 = std::min(active_image_crop_->start_v, cur_v);
-                    const float w = std::max(0.02f, std::abs(cur_u - active_image_crop_->start_u));
-                    const float h = std::max(0.02f, std::abs(cur_v - active_image_crop_->start_v));
+                    const float w = std::max(0.02f, std::fabs(cur_u - active_image_crop_->start_u));
+                    const float h = std::max(0.02f, std::fabs(cur_v - active_image_crop_->start_v));
                     active_image_crop_->crop = {x0, y0, std::min(w, 1.0f - x0), std::min(h, 1.0f - y0)};
                 } else {
                     active_image_crop_->dragging = false;
@@ -570,6 +606,11 @@ void XanaduApp::render_frame() {
     if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_F)) {
         inspector_open_ = true;
         workspace_.navigate_active_tab("xanadu://search", true);
+        sync_omnibar_from_active_tab();
+    }
+    if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_G)) {
+        workspace_.navigate_active_tab("xanadu://graph", true);
+        graph_canvas_.request_fit();
         sync_omnibar_from_active_tab();
     }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T)) {

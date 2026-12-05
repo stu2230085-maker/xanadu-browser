@@ -315,3 +315,21 @@ TEST_CASE("Workspace captures snapshots and opens side-by-side DiffView across P
 
     std::filesystem::remove(db_path);
 }
+
+TEST_CASE("Workspace builds and navigates xanadu://graph knowledge graph from LinkStore") {
+    net::CurlGlobalGuard curl_guard;
+    engine::Workspace ws(":memory:", 1);
+    ws.init_default_workspace();
+
+    const core::DocumentId welcome_id = ws.panes()[0].tabs()[0].document->id();
+    REQUIRE(ws.transclude_into_tab(1, 0, core::SpanRef{welcome_id, 0, 14}));
+
+    ws.navigate_tab(0, 0, "xanadu://graph", true);
+    const auto& g = ws.knowledge_graph();
+    CHECK(g.node_count() >= 2);
+    CHECK(g.edge_count() >= 1);
+    CHECK(g.find_node("xanadu://notes/scratchpad").has_value());
+    CHECK(g.find_node("https://xanadu.local/welcome").has_value());
+    REQUIRE(ws.panes()[0].tabs()[0].document != nullptr);
+    CHECK(ws.panes()[0].tabs()[0].current_uri.host == "graph");
+}

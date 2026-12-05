@@ -40,6 +40,7 @@ add_executable(xanadu-browser
     src/main.cpp
     src/font_manager.cpp
     src/texture_cache.cpp
+    src/graph_canvas.cpp
     src/bridge_renderer.cpp
     src/inspector_panel.cpp
     src/command_palette.cpp

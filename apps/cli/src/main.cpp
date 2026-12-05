@@ -1,4 +1,6 @@
 #include <xanadu/core/buffer_store.hpp>
+#include <xanadu/core/link_store.hpp>
+#include <xanadu/graph/knowledge_graph.hpp>
 #include <xanadu/net/fetcher.hpp>
 #include <xanadu/net/uri.hpp>
 #include <xanadu/privacy/privacy_manager.hpp>
@@ -6,10 +8,13 @@
 #include <xanadu/versioning/diff_engine.hpp>
 #include <xanadu/versioning/snapshot_store.hpp>
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -17,7 +22,8 @@ void print_usage() {
     std::cerr << "Usage:\n"
               << "  xanadu-cli [--tor <socks5h://host:port>] [--tor-only] [--no-tracker-block] <uri>\n"
               << "  xanadu-cli search <db_path> <query>\n"
-              << "  xanadu-cli diff <db_path> <canonical_uri>\n";
+              << "  xanadu-cli diff <db_path> <canonical_uri>\n"
+              << "  xanadu-cli graph <db_path>\n";
 }
 
 int run_search_subcommand(int argc, char** argv) {
@@ -116,6 +122,44 @@ int run_diff_subcommand(int argc, char** argv) {
     return 0;
 }
 
+int run_graph_subcommand(int argc, char** argv) {
+    if (argc < 3) {
+        print_usage();
+        return 1;
+    }
+    const std::string db_path = argv[2];
+    auto db_res = xanadu::core::LinkStore::open(db_path);
+    if (db_res.is_err()) {
+        std::cerr << "Failed to open link database: " << db_path << "\n";
+        return 2;
+    }
+
+    auto g = xanadu::graph::KnowledgeGraph::build_from_link_store(db_res.value());
+    (void)g.solve(120, 0.05f);
+
+    std::cout << "Knowledge Graph (" << db_path << ")\n"
+              << "Nodes: " << g.node_count() << " | Edges: " << g.edge_count() << "\n";
+
+    std::vector<std::size_t> order(g.node_count());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        const auto da = g.nodes()[a].in_degree + g.nodes()[a].out_degree;
+        const auto db = g.nodes()[b].in_degree + g.nodes()[b].out_degree;
+        if (da != db) return da > db;
+        return g.nodes()[a].canonical_uri < g.nodes()[b].canonical_uri;
+    });
+
+    const std::size_t shown = std::min<std::size_t>(order.size(), 20);
+    for (std::size_t i = 0; i < shown; ++i) {
+        const auto& n = g.nodes()[order[i]];
+        std::cout << "  - " << n.canonical_uri
+                  << " (in=" << n.in_degree
+                  << ", out=" << n.out_degree
+                  << ", trans=" << n.transclusion_degree << ")\n";
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -129,6 +173,9 @@ int main(int argc, char** argv) {
     }
     if (std::string_view(argv[1]) == "diff") {
         return run_diff_subcommand(argc, argv);
+    }
+    if (std::string_view(argv[1]) == "graph") {
+        return run_graph_subcommand(argc, argv);
     }
 
     xanadu::privacy::TorPolicyConfig policy_cfg;

@@ -5,6 +5,7 @@
 #include <xanadu/engine/command_bus.hpp>
 #include <xanadu/engine/session_store.hpp>
 #include <xanadu/engine/tab_manager.hpp>
+#include <xanadu/graph/knowledge_graph.hpp>
 #include <xanadu/layout/layout_engine.hpp>
 #include <xanadu/media/image_cache.hpp>
 #include <xanadu/net/async_fetch_pool.hpp>
@@ -20,6 +21,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -103,6 +105,12 @@ public:
     void open_search_view(std::size_t pane_idx, std::size_t tab_idx, std::string_view query);
     void open_search_hit(std::size_t pane_idx, const search::SearchHit& hit);
 
+    // Knowledge Graph View (xanadu://graph)
+    [[nodiscard]] const graph::KnowledgeGraph& knowledge_graph() const noexcept { return knowledge_graph_; }
+    [[nodiscard]] graph::KnowledgeGraph& knowledge_graph_mut() noexcept { return knowledge_graph_; }
+    const graph::KnowledgeGraph& rebuild_knowledge_graph(std::size_t max_nodes = 512);
+    void open_graph_view(std::size_t pane_idx, std::size_t tab_idx);
+
     // Gemini TOFU & Input controls
     [[nodiscard]] const std::shared_ptr<net::TofuCertStore>& tofu_store() const noexcept {
         return tofu_store_;
@@ -179,6 +187,7 @@ private:
     std::unique_ptr<versioning::SnapshotStore> snapshot_store_;
     std::unique_ptr<net::AsyncFetchPool> fetch_pool_;
     std::optional<versioning::DocumentDiffResult> active_diff_;
+    graph::KnowledgeGraph knowledge_graph_;
 
     std::atomic<std::uint64_t> image_cache_epoch_{0};
     std::mutex image_queue_mutex_;
