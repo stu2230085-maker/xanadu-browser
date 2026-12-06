@@ -81,6 +81,7 @@ add_subdirectory(libs/search)     # Rank 35
 add_subdirectory(libs/media)      # Rank 35
 add_subdirectory(libs/versioning) # Rank 35
 add_subdirectory(libs/graph)      # Rank 35
+add_subdirectory(libs/exporter)   # Rank 35
 add_subdirectory(libs/protocols)  # Rank 40
 add_subdirectory(libs/layout)     # Rank 40
 add_subdirectory(libs/js)         # Rank 45

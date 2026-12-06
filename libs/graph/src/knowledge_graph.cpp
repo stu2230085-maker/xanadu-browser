@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
+#include <queue>
 #include <utility>
 
 namespace xanadu::graph {
@@ -133,7 +135,6 @@ std::string make_short_label(std::string_view canonical_uri) {
     if (sv.size() <= kMaxLabelLen) {
         return std::string(sv);
     }
-    // Keep prefix host and trailing segment readable
     const auto slash = sv.rfind('/');
     if (slash != std::string_view::npos && slash + 1 < sv.size()) {
         const std::string_view host = sv.substr(0, sv.find('/'));
@@ -160,21 +161,18 @@ KnowledgeGraph KnowledgeGraph::build_from_link_store(
 
     KnowledgeGraph graph;
 
-    // 1. Include all local xanadu:// synthesis notes (even standalone ones with 0 links yet)
     if (auto notes = store.list_xanadu_documents(); notes.is_ok()) {
         for (const auto& uri : notes.value()) {
             (void)graph.add_node(uri, {}, max_nodes);
         }
     }
 
-    // 2. Include all persisted hyperlinks, transclusions, and user span links
     if (auto links = store.list_all_links(max_links); links.is_ok()) {
         for (const auto& rec : links.value()) {
             (void)graph.add_edge(rec.source.doc_id.value, rec.target.doc_id.value, rec.type, max_nodes);
         }
     }
 
-    // 3. Include rectangular image transclusions as Transclusion edges
     if (auto imgs = store.list_all_image_transclusions(max_links / 2 + 1); imgs.is_ok()) {
         for (const auto& rec : imgs.value()) {
             (void)graph.add_edge(
@@ -185,6 +183,7 @@ KnowledgeGraph KnowledgeGraph::build_from_link_store(
         }
     }
 
+    (void)graph.compute_clusters();
     graph.init_deterministic_layout();
     return graph;
 }
@@ -241,7 +240,7 @@ bool KnowledgeGraph::add_edge(
     const std::size_t src = *src_opt;
     const std::size_t dst = *dst_opt;
     if (src == dst) {
-        return false; // Ignore self-loops
+        return false;
     }
 
     ++nodes_[src].out_degree;
@@ -288,7 +287,6 @@ void KnowledgeGraph::init_deterministic_layout(std::uint64_t seed) {
             continue;
         }
         const float angle = kTwoPi * (static_cast<float>(i) / static_cast<float>(n));
-        // Small deterministic jitter prevents collinear symmetry lockups
         const float jitter_r = static_cast<float>(splitmix64(rng) & 0xFFFFU) / 65535.0f;
         const float r = (n == 1) ? 0.0f : base_radius * (0.75f + 0.5f * jitter_r);
         nodes_[i].x = r * std::cos(angle);
@@ -309,14 +307,12 @@ float KnowledgeGraph::step(const ForceLayoutConfig& cfg) {
     std::vector<float> fx(n, 0.0f);
     std::vector<float> fy(n, 0.0f);
 
-    // 1. Pairwise Coulomb repulsion (bounded N <= max_nodes keeps O(N^2) sub-millisecond)
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = i + 1; j < n; ++j) {
             float dx = nodes_[j].x - nodes_[i].x;
             float dy = nodes_[j].y - nodes_[i].y;
             float dist_sq = dx * dx + dy * dy;
             if (dist_sq < 1.0f) {
-                // Deterministic tie-breaker when two nodes overlap closely
                 const float angle = static_cast<float>((i * 31U + j * 17U) % 360U) * (kTwoPi / 360.0f);
                 dx = std::cos(angle);
                 dy = std::sin(angle);
@@ -333,7 +329,6 @@ float KnowledgeGraph::step(const ForceLayoutConfig& cfg) {
         }
     }
 
-    // 2. Hooke spring attraction along edges (transclusions pull slightly tighter)
     for (const auto& edge : edges_) {
         const std::size_t u = edge.source_idx;
         const std::size_t v = edge.target_idx;
@@ -356,7 +351,6 @@ float KnowledgeGraph::step(const ForceLayoutConfig& cfg) {
         fy[v] -= uy * force;
     }
 
-    // 3. Mild central gravity + velocity integration with damping & step clamping
     float energy = 0.0f;
     for (std::size_t i = 0; i < n; ++i) {
         auto& node = nodes_[i];
@@ -401,6 +395,111 @@ float KnowledgeGraph::solve(int max_iterations, float stop_energy, const ForceLa
         }
     }
     return energy;
+}
+
+std::uint32_t KnowledgeGraph::compute_clusters() {
+    const std::size_t n = nodes_.size();
+    if (n == 0) {
+        return 0;
+    }
+
+    std::vector<std::vector<std::size_t>> adj(n);
+    for (const auto& edge : edges_) {
+        if (edge.source_idx < n && edge.target_idx < n) {
+            adj[edge.source_idx].push_back(edge.target_idx);
+            adj[edge.target_idx].push_back(edge.source_idx);
+        }
+    }
+
+    std::vector<bool> visited(n, false);
+    std::uint32_t cluster_count = 0;
+    std::queue<std::size_t> q;
+
+    for (std::size_t start = 0; start < n; ++start) {
+        if (visited[start]) {
+            continue;
+        }
+        visited[start] = true;
+        nodes_[start].cluster_id = cluster_count;
+        q.push(start);
+
+        while (!q.empty()) {
+            const std::size_t cur = q.front();
+            q.pop();
+            for (const std::size_t nb : adj[cur]) {
+                if (!visited[nb]) {
+                    visited[nb] = true;
+                    nodes_[nb].cluster_id = cluster_count;
+                    q.push(nb);
+                }
+            }
+        }
+        ++cluster_count;
+    }
+
+    return cluster_count;
+}
+
+std::vector<std::size_t> KnowledgeGraph::shortest_path(
+    std::size_t source_idx,
+    std::size_t target_idx) const {
+
+    const std::size_t n = nodes_.size();
+    if (source_idx >= n || target_idx >= n) {
+        return {};
+    }
+    if (source_idx == target_idx) {
+        return {source_idx};
+    }
+
+    std::vector<std::vector<std::size_t>> adj(n);
+    for (const auto& edge : edges_) {
+        if (edge.source_idx < n && edge.target_idx < n) {
+            adj[edge.source_idx].push_back(edge.target_idx);
+            adj[edge.target_idx].push_back(edge.source_idx);
+        }
+    }
+    for (auto& list : adj) {
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
+    }
+
+    constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> parent(n, kNone);
+    std::vector<bool> visited(n, false);
+    std::queue<std::size_t> q;
+
+    visited[source_idx] = true;
+    q.push(source_idx);
+
+    while (!q.empty()) {
+        const std::size_t cur = q.front();
+        q.pop();
+        if (cur == target_idx) {
+            break;
+        }
+        for (const std::size_t nb : adj[cur]) {
+            if (!visited[nb]) {
+                visited[nb] = true;
+                parent[nb] = cur;
+                q.push(nb);
+            }
+        }
+    }
+
+    if (!visited[target_idx]) {
+        return {};
+    }
+
+    std::vector<std::size_t> path;
+    for (std::size_t cur = target_idx; cur != kNone; cur = parent[cur]) {
+        path.push_back(cur);
+        if (cur == source_idx) {
+            break;
+        }
+    }
+    std::reverse(path.begin(), path.end());
+    return path;
 }
 
 std::optional<std::size_t> KnowledgeGraph::find_node(std::string_view raw_uri) const {

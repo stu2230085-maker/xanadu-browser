@@ -36,6 +36,7 @@ struct GraphNode {
     std::uint32_t in_degree{0};
     std::uint32_t out_degree{0};
     std::uint32_t transclusion_degree{0};
+    std::uint32_t cluster_id{0};
     bool pinned{false};
 };
 
@@ -108,6 +109,14 @@ public:
         int max_iterations = 120,
         float stop_energy = 0.05f,
         const ForceLayoutConfig& cfg = {});
+
+    // Assigns deterministic connected-component cluster_id values (0..K-1) and returns K.
+    std::uint32_t compute_clusters();
+
+    // Computes an undirected shortest path of node indices from source_idx to target_idx (empty if unreachable).
+    [[nodiscard]] std::vector<std::size_t> shortest_path(
+        std::size_t source_idx,
+        std::size_t target_idx) const;
 
     [[nodiscard]] std::optional<std::size_t> find_node(std::string_view raw_uri) const;
     [[nodiscard]] std::optional<std::size_t> hit_test(
